@@ -5,12 +5,12 @@ CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 # --- FreeRTOS: 1 ms tick for USB/BLE timing ---
 CONFIG_FREERTOS_HZ=1000
 
-# --- Console: UART0 stays the system console; logs are mirrored to the USB CDC port at runtime ---
+# --- Console: UART0 (XIAO pads D6/D7) stays the system console; ESP_LOG output is also captured
+#     into a ring buffer that tools/bridge.py reads over the USB debug interface ---
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 
-# --- TinyUSB (esp_tinyusb): one CDC-ACM port for logs and the 1200-baud reboot during development ---
-CONFIG_TINYUSB_CDC_ENABLED=y
-CONFIG_TINYUSB_CDC_COUNT=1
+# --- TinyUSB (esp_tinyusb): no built-in classes; the XInput and debug interfaces are our own
+#     application class drivers (src/xinput.c, src/debug_if.c) ---
+# CONFIG_TINYUSB_CDC_ENABLED is not set
 CONFIG_TINYUSB_DESC_MANUFACTURER_STRING="stadia-s3-bridge"
 CONFIG_TINYUSB_DESC_PRODUCT_STRING="Stadia S3 Bridge"
-CONFIG_TINYUSB_DESC_CDC_STRING="Bridge log"

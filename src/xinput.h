@@ -1,14 +1,24 @@
-// XInput (Xbox 360 wired, "XUSB10") device class for TinyUSB.
+// XInput (Xbox 360) device class for TinyUSB, wired or wireless-receiver flavour (bridge_config.h).
 //
-// One interface per player: class 0xFF / subclass 0x5D / protocol 0x01, one interrupt IN (20-byte
-// input report) and one interrupt OUT (rumble / LED commands). Windows binds its built-in xusb22
-// driver to it through the MS OS 2.0 compatible ID "XUSB10" (see usb_desc.c), so no driver install.
+// One interface per player: class 0xFF / subclass 0x5D / protocol 0x01 (wired) or 0x81 (receiver),
+// one interrupt IN and one interrupt OUT. Windows binds its built-in xusb22 driver to it through the
+// MS OS 2.0 compatible ID XUSB10 / XUSB20 (see usb_desc.c), so there is no driver to install.
+//
+// Wired:    IN  20-byte report 00 14 <buttons:2> <LT> <RT> <LX LY RX RY: int16 LE> 00*6
+//           OUT rumble 00 08 00 <left> <right> 00 00 00, LED 01 03 <pattern>
+// Receiver: IN  presence 08 80 (connected) / 08 00 (gone); input 00 01 00 F0 + the wired report with
+//               length byte 0x13, 29 bytes in all
+//           OUT rumble 00 01 0F C0 00 <left> <right> ..., LED 00 00 08 <0x40+pattern> ...,
+//               presence inquiry 08 00 0F C0 ..., power off 00 00 08 C0 ... (12 bytes each)
+// (Receiver formats from the Linux xpad driver, drivers/input/joystick/xpad.c.)
 #pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#define XINPUT_MAX_PLAYERS 1
+#include "bridge_config.h"
+
+#define XINPUT_MAX_PLAYERS 4
 
 // wButtons bits, as in XINPUT_GAMEPAD.
 enum {
@@ -35,16 +45,24 @@ typedef struct {
     int16_t lx, ly, rx, ry;                // -32768..32767, +Y is up
 } xinput_gamepad_t;
 
-// Called on the TinyUSB task when the host sets rumble (0..255 per motor; left = big/low-frequency).
-typedef void (*xinput_rumble_cb_t)(uint8_t player, uint8_t left, uint8_t right);
-// Called on the TinyUSB task when the host sets the ring-LED pattern (XInput LED command 0..13).
-typedef void (*xinput_led_cb_t)(uint8_t player, uint8_t pattern);
+// Callbacks run on the TinyUSB task: keep them short.
+typedef struct {
+    void (*rumble)(uint8_t player, uint8_t left, uint8_t right);   // 0..255; left = big, low-frequency motor
+    void (*led)(uint8_t player, uint8_t pattern);                  // XInput ring-LED pattern 0..15
+    void (*power_off)(uint8_t player);                             // receiver mode: host asks to turn the pad off
+} xinput_callbacks_t;
 
-void xinput_set_callbacks(xinput_rumble_cb_t rumble, xinput_led_cb_t led);
+void xinput_set_callbacks(const xinput_callbacks_t *cb);
 
 // True once the host has configured this player's interface.
 bool xinput_ready(uint8_t player);
 
-// Queue an input report. Returns false if the player is not ready or the previous report is still
-// in flight (the caller just sends the latest state next time).
+// Receiver mode: whether a pad is connected on this slot. Wired mode: ignored (always present).
+void xinput_set_connected(uint8_t player, bool connected);
+
+// Call often from the main loop: sends pending presence packets (receiver mode).
+void xinput_poll(void);
+
+// Queue an input report. Returns false if the player isn't ready/connected or the previous report is
+// still in flight (the caller just sends the latest state next time).
 bool xinput_send(uint8_t player, const xinput_gamepad_t *pad);

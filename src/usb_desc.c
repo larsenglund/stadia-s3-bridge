@@ -1,13 +1,21 @@
 // USB descriptors. See usb_desc.h.
 //
+// Layout: interfaces 0..3 = XInput players 1..4 (one interrupt IN + OUT each), interface 4 = debug
+// interface (no endpoints, see debug_if.h). The ESP32-S3 has 5 IN endpoints including EP0, so the four
+// players take every IN endpoint there is; that is why logs moved off CDC onto the debug interface.
+//
 // Windows only fetches MS OS descriptors once per VID/PID/bcdDevice and caches the answer
 // (HKLM\SYSTEM\CurrentControlSet\Control\usbflags\<VID><PID><REV>). Bump BRIDGE_BCD_DEVICE whenever
 // the interface layout or the MS OS descriptor set changes, or Windows keeps using the old result.
 
 #include "usb_desc.h"
 
+#include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
+#include "debug_if.h"
+#include "device/usbd_pvt.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "xinput.h"
@@ -17,18 +25,23 @@ static const char *TAG = "usb_desc";
 // Espressif's VID with a PID from its test range: fine for a personal device, not for selling.
 #define BRIDGE_VID 0x303A
 #define BRIDGE_PID 0x81F0
-#define BRIDGE_BCD_DEVICE 0x0100
+// 0x0100: M3 (1 player + CDC). 0x0200: 4 wired players + debug. 0x0300: 4 receiver players + debug.
+#if BRIDGE_RECEIVER_MODE
+#define BRIDGE_BCD_DEVICE 0x0300
+#define XINPUT_COMPAT_ID "XUSB20"
+#else
+#define BRIDGE_BCD_DEVICE 0x0200
+#define XINPUT_COMPAT_ID "XUSB10"
+#endif
 
 #define VENDOR_CODE_MS_OS_20 0x01
 
-enum { ITF_XINPUT_0 = 0, ITF_CDC, ITF_CDC_DATA, ITF_COUNT };
-enum { STR_LANGID = 0, STR_MANUFACTURER, STR_PRODUCT, STR_SERIAL, STR_CDC, STR_XINPUT_0, STR_COUNT };
+// Device interface GUID for the debug interface (WinUSB needs one for user-mode access).
+#define DEBUG_ITF_GUID "{C400004F-09E0-4ED2-96A3-91263AF7ACAC}"
 
-#define EP_XINPUT0_IN 0x81
-#define EP_XINPUT0_OUT 0x01
-#define EP_CDC_NOTIF 0x82
-#define EP_CDC_OUT 0x03
-#define EP_CDC_IN 0x83
+enum { ITF_PLAYER_0 = 0, ITF_DEBUG = XINPUT_MAX_PLAYERS, ITF_COUNT };
+enum { STR_LANGID = 0, STR_MANUFACTURER, STR_PRODUCT, STR_SERIAL, STR_PLAYER_0, STR_COUNT = STR_PLAYER_0 + XINPUT_MAX_PLAYERS };
+_Static_assert(STR_COUNT <= 8, "esp_tinyusb serves at most 8 string descriptors");
 
 // --- Device ------------------------------------------------------------------------------------
 
@@ -36,9 +49,9 @@ static const tusb_desc_device_t s_device = {
     .bLength = sizeof(tusb_desc_device_t),
     .bDescriptorType = TUSB_DESC_DEVICE,
     .bcdUSB = 0x0210,   // >= 2.01 so Windows asks for the BOS descriptor (MS OS 2.0)
-    .bDeviceClass = TUSB_CLASS_MISC,   // composite with an IAD (CDC)
-    .bDeviceSubClass = MISC_SUBCLASS_COMMON,
-    .bDeviceProtocol = MISC_PROTOCOL_IAD,
+    .bDeviceClass = 0x00,   // class per interface
+    .bDeviceSubClass = 0x00,
+    .bDeviceProtocol = 0x00,
     .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor = BRIDGE_VID,
     .idProduct = BRIDGE_PID,
@@ -51,22 +64,38 @@ static const tusb_desc_device_t s_device = {
 
 // --- Configuration -----------------------------------------------------------------------------
 
-// Xbox 360 wired controller interface: vendor class 0xFF/0x5D/0x01, an undocumented 0x21 descriptor
-// that the real controller carries (copied verbatim, endpoint addresses patched in), IN and OUT.
-#define XINPUT_DESC_LEN (9 + 17 + 7 + 7)
-#define XINPUT_DESCRIPTOR(_itf, _stridx, _ep_in, _ep_out)                                                   \
-    9, TUSB_DESC_INTERFACE, _itf, 0, 2, 0xFF, 0x5D, 0x01, _stridx,                                         \
-    17, 0x21, 0x00, 0x01, 0x01, 0x25, _ep_in, 0x14, 0x00, 0x00, 0x00, 0x00, 0x13, _ep_out, 0x08, 0x00, 0x00, \
-    7, TUSB_DESC_ENDPOINT, _ep_in, TUSB_XFER_INTERRUPT, 32, 0, 1,                                          \
+// Xbox 360 controller interface: vendor class 0xFF/0x5D, protocol 0x01 (wired) or 0x81 (one pad slot of
+// the wireless receiver), the undocumented class-specific descriptor the real device carries (copied,
+// endpoint addresses patched in), then IN and OUT.
+#if BRIDGE_RECEIVER_MODE
+#define XINPUT_CS_DESC_LEN 20
+#define XINPUT_CS_DESCRIPTOR(_ep_in, _ep_out) \
+    20, 0x22, 0x00, 0x01, 0x13, _ep_in, 0x1D, 0x00, 0x17, 0x01, 0x02, 0x08, 0x13, _ep_out, 0x0C, 0x00, 0x0C, 0x01, 0x02, 0x08
+#define XINPUT_PROTOCOL 0x81
+#else
+#define XINPUT_CS_DESC_LEN 17
+#define XINPUT_CS_DESCRIPTOR(_ep_in, _ep_out) \
+    17, 0x21, 0x00, 0x01, 0x01, 0x25, _ep_in, 0x14, 0x00, 0x00, 0x00, 0x00, 0x13, _ep_out, 0x08, 0x00, 0x00
+#define XINPUT_PROTOCOL 0x01
+#endif
+#define XINPUT_DESC_LEN (9 + XINPUT_CS_DESC_LEN + 7 + 7)
+#define XINPUT_DESCRIPTOR(_itf, _stridx, _ep_in, _ep_out)                      \
+    9, TUSB_DESC_INTERFACE, _itf, 0, 2, 0xFF, 0x5D, XINPUT_PROTOCOL, _stridx, \
+    XINPUT_CS_DESCRIPTOR(_ep_in, _ep_out),                                    \
+    7, TUSB_DESC_ENDPOINT, _ep_in, TUSB_XFER_INTERRUPT, 32, 0, 1,             \
     7, TUSB_DESC_ENDPOINT, _ep_out, TUSB_XFER_INTERRUPT, 32, 0, 8
 
-#define CONFIG_TOTAL_LEN (TUD_CONFIG_DESC_LEN + XINPUT_DESC_LEN + TUD_CDC_DESC_LEN)
+#define PLAYER(_n) XINPUT_DESCRIPTOR(ITF_PLAYER_0 + (_n), STR_PLAYER_0 + (_n), 0x81 + (_n), 0x01 + (_n))
+
+#define DEBUG_DESC_LEN 9
+#define CONFIG_TOTAL_LEN (TUD_CONFIG_DESC_LEN + XINPUT_MAX_PLAYERS * XINPUT_DESC_LEN + DEBUG_DESC_LEN)
 
 static const uint8_t s_config[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CONFIG_TOTAL_LEN, 0x00, 500),
-    XINPUT_DESCRIPTOR(ITF_XINPUT_0, STR_XINPUT_0, EP_XINPUT0_IN, EP_XINPUT0_OUT),
-    TUD_CDC_DESCRIPTOR(ITF_CDC, STR_CDC, EP_CDC_NOTIF, 8, EP_CDC_OUT, EP_CDC_IN, 64),
+    PLAYER(0), PLAYER(1), PLAYER(2), PLAYER(3),
+    9, TUSB_DESC_INTERFACE, ITF_DEBUG, 0, 0, TUSB_CLASS_VENDOR_SPECIFIC, 0x00, 0x00, 0,
 };
+_Static_assert(XINPUT_MAX_PLAYERS == 4, "s_config lists four PLAYER() entries");
 _Static_assert(sizeof(s_config) == CONFIG_TOTAL_LEN, "config descriptor length");
 
 // --- Strings (esp_tinyusb serves at most 8, ASCII only) -----------------------------------------
@@ -77,39 +106,94 @@ static const char *s_strings[STR_COUNT] = {
     [STR_MANUFACTURER] = "stadia-s3-bridge",
     [STR_PRODUCT] = "Stadia S3 Bridge",
     [STR_SERIAL] = s_serial,
-    [STR_CDC] = "Bridge log",
-    [STR_XINPUT_0] = "Bridge player 1",
+    [STR_PLAYER_0 + 0] = "Bridge player 1",
+    [STR_PLAYER_0 + 1] = "Bridge player 2",
+    [STR_PLAYER_0 + 2] = "Bridge player 3",
+    [STR_PLAYER_0 + 3] = "Bridge player 4",
 };
 
-// --- BOS + MS OS 2.0 ---------------------------------------------------------------------------
+// --- BOS + MS OS 2.0 (built at startup) -----------------------------------------------------------
 
-#define MS_OS_20_FUNCTION_LEN (8 + 20)
-#define MS_OS_20_DESC_LEN (10 + 8 + MS_OS_20_FUNCTION_LEN)
+static uint8_t s_ms_os_20[512];
+static uint16_t s_ms_os_20_len;
+static uint8_t s_bos[TUD_BOS_DESC_LEN + TUD_BOS_MICROSOFT_OS_DESC_LEN];
+static uint8_t *s_p;
 
-// One function subset per XInput interface, each with compatible ID "XUSB10".
-#define MS_OS_20_XUSB_FUNCTION(_itf)                                                         \
-    U16_TO_U8S_LE(8), U16_TO_U8S_LE(MS_OS_20_SUBSET_HEADER_FUNCTION), _itf, 0,               \
-    U16_TO_U8S_LE(MS_OS_20_FUNCTION_LEN),                                                    \
-    U16_TO_U8S_LE(20), U16_TO_U8S_LE(MS_OS_20_FEATURE_COMPATBLE_ID),                         \
-    'X', 'U', 'S', 'B', '1', '0', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+static void put8(uint8_t v) { *s_p++ = v; }
+static void put16(uint16_t v) { put8(v & 0xFF); put8(v >> 8); }
+static void put32(uint32_t v) { put16(v & 0xFFFF); put16(v >> 16); }
+static void set16(uint8_t *at, uint16_t v) { at[0] = v & 0xFF; at[1] = v >> 8; }
+static void put_utf16z(const char *s) { do { put16((uint8_t)*s); } while (*s++); }
 
-static const uint8_t s_ms_os_20[] = {
-    // Set header: length, type, Windows 8.1+, total length
-    U16_TO_U8S_LE(10), U16_TO_U8S_LE(MS_OS_20_SET_HEADER_DESCRIPTOR), U32_TO_U8S_LE(0x06030000),
-    U16_TO_U8S_LE(MS_OS_20_DESC_LEN),
-    // Configuration subset header: length, type, configuration index 0, reserved, subset length
-    U16_TO_U8S_LE(8), U16_TO_U8S_LE(MS_OS_20_SUBSET_HEADER_CONFIGURATION), 0, 0,
-    U16_TO_U8S_LE(MS_OS_20_DESC_LEN - 10),
-    MS_OS_20_XUSB_FUNCTION(ITF_XINPUT_0),
-};
-_Static_assert(sizeof(s_ms_os_20) == MS_OS_20_DESC_LEN, "MS OS 2.0 descriptor set length");
+static void put_compatible_id(const char *id)
+{
+    put16(20);
+    put16(MS_OS_20_FEATURE_COMPATBLE_ID);
+    for (int i = 0; i < 16; i++) {   // CompatibleID[8] + SubCompatibleID[8]
+        put8(i < 8 && i < (int)strlen(id) ? (uint8_t)id[i] : 0);
+    }
+}
 
-#define BOS_TOTAL_LEN (TUD_BOS_DESC_LEN + TUD_BOS_MICROSOFT_OS_DESC_LEN)
+static uint8_t *begin_function(uint8_t itf)
+{
+    uint8_t *start = s_p;
+    put16(8);
+    put16(MS_OS_20_SUBSET_HEADER_FUNCTION);
+    put8(itf);
+    put8(0);
+    put16(0);   // wSubsetLength, patched by end_function()
+    return start;
+}
 
-static const uint8_t s_bos[] = {
-    TUD_BOS_DESCRIPTOR(BOS_TOTAL_LEN, 1),
-    TUD_BOS_MS_OS_20_DESCRIPTOR(MS_OS_20_DESC_LEN, VENDOR_CODE_MS_OS_20),
-};
+static void end_function(uint8_t *start) { set16(start + 6, (uint16_t)(s_p - start)); }
+
+static void build_ms_os_20(void)
+{
+    s_p = s_ms_os_20;
+    put16(10);
+    put16(MS_OS_20_SET_HEADER_DESCRIPTOR);
+    put32(0x06030000);   // Windows 8.1+
+    put16(0);            // wTotalLength, patched below
+    uint8_t *cfg = s_p;
+    put16(8);
+    put16(MS_OS_20_SUBSET_HEADER_CONFIGURATION);
+    put8(0);             // configuration index
+    put8(0);
+    put16(0);            // wTotalLength of the configuration subset, patched below
+
+    for (uint8_t i = 0; i < XINPUT_MAX_PLAYERS; i++) {
+        uint8_t *f = begin_function(ITF_PLAYER_0 + i);
+        put_compatible_id(XINPUT_COMPAT_ID);
+        end_function(f);
+    }
+
+    uint8_t *f = begin_function(ITF_DEBUG);
+    put_compatible_id("WINUSB");
+    // Registry property DeviceInterfaceGUIDs (REG_MULTI_SZ), so user mode can open it through WinUSB.
+    uint8_t *prop = s_p;
+    put16(0);   // wLength, patched below
+    put16(MS_OS_20_FEATURE_REG_PROPERTY);
+    put16(7);   // REG_MULTI_SZ
+    put16((uint16_t)((strlen("DeviceInterfaceGUIDs") + 1) * 2));
+    put_utf16z("DeviceInterfaceGUIDs");
+    put16((uint16_t)((strlen(DEBUG_ITF_GUID) + 2) * 2));
+    put_utf16z(DEBUG_ITF_GUID);
+    put16(0);   // second terminator ends the multi-string
+    set16(prop, (uint16_t)(s_p - prop));
+    end_function(f);
+
+    s_ms_os_20_len = (uint16_t)(s_p - s_ms_os_20);
+    set16(s_ms_os_20 + 8, s_ms_os_20_len);
+    set16(cfg + 6, (uint16_t)(s_p - cfg));
+    assert(s_ms_os_20_len <= sizeof(s_ms_os_20));
+
+    const uint8_t bos[] = {
+        TUD_BOS_DESCRIPTOR(sizeof(s_bos), 1),
+        TUD_BOS_MS_OS_20_DESCRIPTOR(s_ms_os_20_len, VENDOR_CODE_MS_OS_20),
+    };
+    _Static_assert(sizeof(bos) == sizeof(s_bos), "BOS length");
+    memcpy(s_bos, bos, sizeof(s_bos));
+}
 
 uint8_t const *tud_descriptor_bos_cb(void)
 {
@@ -118,19 +202,43 @@ uint8_t const *tud_descriptor_bos_cb(void)
 
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request)
 {
-    if (stage != CONTROL_STAGE_SETUP) {
+    if (request->bmRequestType_bit.recipient == TUSB_REQ_RCPT_DEVICE &&
+        request->bmRequestType_bit.direction == TUSB_DIR_IN && request->bRequest == VENDOR_CODE_MS_OS_20 &&
+        request->wIndex == 7) {
+        if (stage == CONTROL_STAGE_SETUP) {
+            ESP_LOGI(TAG, "host read the MS OS 2.0 descriptor set (%u bytes)", s_ms_os_20_len);
+            return tud_control_xfer(rhport, request, s_ms_os_20, s_ms_os_20_len);
+        }
         return true;
     }
-    if (request->bmRequestType_bit.direction == TUSB_DIR_IN && request->bRequest == VENDOR_CODE_MS_OS_20 &&
-        request->wIndex == 7) {
-        ESP_LOGI(TAG, "host read the MS OS 2.0 descriptor set");
-        return tud_control_xfer(rhport, request, (void *)(uintptr_t)s_ms_os_20, sizeof(s_ms_os_20));
+    if (debug_if_vendor_request(rhport, stage, request)) {
+        return true;
     }
-    // Anything else (xusb22 probes a few vendor requests on the interface) is stalled; log it so we
-    // can see what Windows asks for.
-    ESP_LOGI(TAG, "vendor request stalled: bmRequestType 0x%02x bRequest 0x%02x wValue 0x%04x wIndex 0x%04x wLength %u",
-             request->bmRequestType, request->bRequest, request->wValue, request->wIndex, request->wLength);
+    if (stage == CONTROL_STAGE_SETUP) {
+        // xusb22 probes a few vendor requests on the player interfaces; log what Windows asks for.
+        ESP_LOGI(TAG, "vendor request stalled: bmRequestType 0x%02x bRequest 0x%02x wValue 0x%04x wIndex 0x%04x wLength %u",
+                 request->bmRequestType, request->bRequest, request->wValue, request->wIndex, request->wLength);
+    }
     return false;
+}
+
+// --- Application class drivers -------------------------------------------------------------------
+
+extern const usbd_class_driver_t xinput_class_driver;
+extern const usbd_class_driver_t debug_if_class_driver;
+static usbd_class_driver_t s_drivers[2];
+
+usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count)
+{
+    s_drivers[0] = xinput_class_driver;
+    s_drivers[1] = debug_if_class_driver;
+    *driver_count = 2;
+    return s_drivers;
+}
+
+uint8_t usb_desc_debug_itf(void)
+{
+    return ITF_DEBUG;
 }
 
 void usb_desc_fill(tinyusb_desc_config_t *desc)
@@ -139,6 +247,7 @@ void usb_desc_fill(tinyusb_desc_config_t *desc)
     esp_efuse_mac_get_default(mac);
     snprintf(s_serial, sizeof(s_serial), "%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4],
              mac[5]);
+    build_ms_os_20();
 
     desc->device = &s_device;
     desc->full_speed_config = s_config;

@@ -4,3 +4,9 @@
 *.elf
 *.map
 secrets.h
+
+# ESP-IDF generated
+sdkconfig.esp32s3
+sdkconfig.esp32s3.old
+managed_components/
+

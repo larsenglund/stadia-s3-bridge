@@ -22,14 +22,15 @@ top of that firmware work). The bridge gets the goal without touching the contro
 
 | Fact | How it was checked |
 |---|---|
-| Board: ESP32-S3 rev v0.1, BT 5 LE, 8 MB quad flash, 8 MB quad PSRAM, native USB on COM3 | esptool 5.7 `flash-id` |
+| Board: **Seeed XIAO ESP32S3** — ESP32-S3R8 rev v0.1 (8 MB *octal* PSRAM in package), 8 MB quad flash, BT 5 LE, one USB-C port (native USB), BOOT + RESET buttons, user LED GPIO21 (active low), U.FL antenna | esptool 5.7 `flash-id` + Lars; PlatformIO board `seeed_xiao_esp32s3` |
+| Native USB-OTG works on this rev v0.1 chip; re-flash without buttons works from both the Arduino core and our ESP-IDF firmware (1200-baud touch → PHY back to USB-Serial/JTAG → ROM download mode) | M1 and M2 on the board |
 | The stock Arduino core for the S3 caps NimBLE at **3** connections (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS 3`) and compiles TinyUSB with **one** HID and **one** vendor interface | sdkconfig.h and tusb_config.h in framework-arduinoespressif32-libs 3.3.5 |
 | `bluepad32-arduino` is only for Arduino NINA co-processor boards, not ESP32 | its README |
 | ESP-IDF 5.5.1 (what pioarduino 55.03.35 ships) has a NimBLE HID host (`esp_hid/src/nimble_hidh.c`) | esp-idf repo at tag v5.5.1 |
 | Windows binds its built-in XInput driver (xusb22) to compatible IDs `USB\MS_COMP_XUSB10` (wired) and `USB\MS_COMP_XUSB20` (wireless receiver), not only to Microsoft's VID/PID | C:\Windows\INF\xusb22.inf |
 | Stadia input report 3 and rumble output report 5 layout | real controller over USB, see [docs/stadia-hid.md](docs/stadia-hid.md) |
 | pioarduino 55.03.35 + PlatformIO Core 6.1.18 build for this board | M0 build |
-| The board def for `esp32-s3-devkitc-1` forces `ARDUINO_USB_MODE=1`, conflicting with our `=0` | board JSON; fixed in platformio.ini |
+| (M1, Arduino) The board def for `esp32-s3-devkitc-1` forced `ARDUINO_USB_MODE=1`, conflicting with our `=0` | board JSON; fixed in M1's platformio.ini (history only now) |
 
 ## Architecture
 
@@ -74,14 +75,25 @@ TinyUSB reports point to about 4 usable IN endpoints). Each XInput player needs 
 one interrupt OUT, and a CDC serial port needs two more IN. So:
 
 - Development builds: 1–2 XInput players + CDC serial for logs.
-- Four-player build: four XInput interfaces and **no CDC**; logs go to UART0 (the board's second
-  "UART" USB port, if it has one) or are dropped.
+- Four-player build: four XInput interfaces and **no CDC**. The XIAO has only one USB-C port, so logs
+  and commands move to a **debug interface with zero endpoints**: Windows binds WinUSB to it through
+  the same MS OS descriptor (compatible ID `WINUSB`), and a host tool reads a log ring buffer and sends
+  commands (reboot to download, forget pads, …) as vendor control requests on EP0. Costs no endpoints.
+  Fallback: UART0 on the XIAO's D6 (GPIO43, TX) / D7 (GPIO44, RX) pads with a USB-serial adapter.
 - Verify the real limit on this chip early (M4), before building the BLE side around it.
+
+### Board specifics (XIAO ESP32S3)
+
+- **Antenna:** Bluetooth goes through the U.FL connector. The small external antenna that ships with
+  the board must be attached; without it range is a few centimetres.
+- **BOOT button (GPIO0)**: pairing UX (e.g. long press = forget all pads). **User LED (GPIO21)**: status.
+- USB serial-number string is still the esp_tinyusb default `123456`; derive it from the MAC before
+  the XInput work, since Windows keys devices (and its MS OS descriptor cache) on it.
 
 ### Developer loop without buttons
 
-A "reboot into download mode" hook (CDC 1200-baud touch, later a vendor control request) so the
-board can be re-flashed without pressing BOOT/RESET. Host test tools in `tools/`:
+A "reboot into download mode" hook (CDC 1200-baud touch now, the debug interface's vendor request in
+the four-player build) so the board is re-flashed without pressing BOOT/RESET. Host test tools in `tools/`:
 `hid_dump.py` (HID descriptors and reports) and `xinput_test.py` (XInputGetState / XInputSetState
 through `xinput1_4.dll`) so USB behaviour is checked by script, not by eye.
 
@@ -92,11 +104,12 @@ certain part and can be tested without anyone pressing buttons.
 
 - [x] **M0 — Toolchain.** PlatformIO project builds for this board (pioarduino 55.03.35 pinned
   because the penv's Core 6.1.18 must not be upgraded).
-- [ ] **M1 — Hardware smoke test (Arduino).** Flash the existing USB-HID test pattern. Confirms native
+- [x] **M1 — Hardware smoke test (Arduino).** Flash the existing USB-HID test pattern. Confirms native
   USB-OTG works on this rev v0.1 chip and how re-flashing behaves. *Done when:* the PC sees a
-  `303A` HID gamepad with moving axes (`tools/hid_dump.py`).
-- [ ] **M2 — ESP-IDF skeleton.** `framework = espidf`, esp_tinyusb, CDC log, reboot-to-download hook.
-  *Done when:* logs over CDC and a re-flash needs no buttons.
+  `303A` HID gamepad with moving axes (`tools/hid_dump.py`). ✅ commit 85a21a5.
+- [x] **M2 — ESP-IDF skeleton.** `framework = espidf`, esp_tinyusb 2.4.0, CDC log, reboot-to-download hook
+  (`src/download_mode.c`). *Done when:* logs over CDC and a re-flash needs no buttons. ✅ Verified:
+  heartbeat log on the CDC port, `pio run -t upload --upload-port <CDC>` re-flashes without buttons.
 - [ ] **M3 — One XInput player.** Custom TinyUSB XInput class driver, wired protocol, MS OS compat ID,
   test pattern. *Done when:* Windows lists an Xbox 360 controller, `xinput_test.py` reads the pattern
   and the firmware logs the rumble values the script sends.
@@ -122,8 +135,8 @@ certain part and can be tested without anyone pressing buttons.
   descriptors change, or clear `usbflags` in the registry.
 - **Stadia BLE quirks** (RPA addresses, security level, connection parameters) unknown until M5.
 - **Rev v0.1 silicon** has USB-OTG errata; M1 is there to catch problems early.
-- **Logs in the four-player build** need UART0: which S3 board is this, and does it have a second
-  USB port?
+- **Logs in the four-player build:** answered — the XIAO has one USB port, so a zero-endpoint WinUSB
+  debug interface (see endpoint budget). Needs a host-side USB library (pyusb + libusb) in `tools/`.
 - Physical button ↔ bit mapping of report 3 still to confirm (press each button with the dump tool).
 
 ## What changed from the first plan

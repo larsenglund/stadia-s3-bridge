@@ -1,0 +1,5 @@
+dependencies:
+  idf: ">=5.5"
+  # TinyUSB device stack wrapper (PHY setup, TinyUSB task, CDC-ACM, console redirect).
+  # 2.4.0 = mature 2.x API; 3.0 is a month old.
+  espressif/esp_tinyusb: "2.4.0"

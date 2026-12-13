@@ -7,5 +7,5 @@
 //   1  an Xbox 360 wireless receiver (compatible ID XUSB20): a player exists in Windows only while its
 //      pad is connected, like a real wireless controller, and Windows can turn a pad off.
 #ifndef BRIDGE_RECEIVER_MODE
-#define BRIDGE_RECEIVER_MODE 0
+#define BRIDGE_RECEIVER_MODE 1
 #endif

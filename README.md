@@ -20,36 +20,45 @@ PATH is the wrong Python — always use the penv copy:
 
 ```powershell
 $pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
-& $pio run                                              # build
-& $pio run --target upload --upload-port COM7           # flash: COM7 = the firmware's "Bridge log" port
-& $pio device monitor --port COM7                       # log
+& $pio run                    # build
+& $pio run --target upload    # flash: no port, no buttons
 ```
 
-Flashing needs no buttons. PlatformIO opens the firmware's CDC port at 1200 baud; the firmware hands the
-USB PHY back to the USB-Serial/JTAG block and reboots into ROM download mode (`src/download_mode.c`),
-the board reappears on its JTAG port (COM3 here), gets flashed, and resets back into the app. COM numbers
-are this PC's; check Device Manager on another machine. If the firmware is ever too broken to answer,
-hold **BOOT**, tap **RESET**, release BOOT, and flash on the JTAG port.
+Flashing needs no buttons and no COM port. `tools/pio_upload.py` asks the running firmware, over its
+USB debug interface, to hand the USB PHY back to the USB-Serial/JTAG block and reboot into ROM download
+mode (`src/download_mode.c`). It then finds the ROM port by VID/PID and uploads there, and the board
+resets back into the app. If the firmware is ever too broken to answer, hold **BOOT**, tap **RESET**,
+release BOOT, and run the upload again.
 
 After changing `sdkconfig.defaults`, delete the generated `sdkconfig.esp32s3` so it is rebuilt from it.
 
-Host-side tools:
+Host-side tools (`$b` saves typing):
 
 ```powershell
-uv run --python 3.11 --with hidapi tools/hid_dump.py                          # Stadia pad (18D1:9400)
-python tools/xinput_test.py                     # XInput slots 0-3 as games see them (state changes, 5 s)
+$b = @('run','--quiet','--python','3.11','--with','pyusb','--with','libusb-package','tools/bridge.py')
+uv @b log --follow           # firmware log (ESP_LOG ring buffer over the debug interface)
+uv @b connect 0xF            # receiver mode: show players 1-4 as connected (bitmask)
+uv @b pattern 0xF            # test pattern on players 1-4; 0 = idle
+uv @b reboot-download        # what the upload hook does
+python tools/xinput_test.py                     # XInput slots 0-3 as games see them: type, battery, input
 python tools/xinput_test.py --rumble 0 200 50   # rumble slot 0 for 1 s (left, right 0..255)
+python tools/xinput_test.py --power-off 0       # Windows' "turn off controller" on slot 0
+uv run --python 3.11 --with hidapi tools/hid_dump.py   # a Stadia pad over USB (18D1:9400)
 ```
 
-The bridge is USB 303A:81F0: one "Xbox 360 Controller for Windows" per player (Windows' own driver,
-bound through an MS OS 2.0 compatible ID) plus the "Bridge log" serial port. Windows caches the MS OS
-descriptor answer per VID/PID/bcdDevice, so `src/usb_desc.c` bumps `BRIDGE_BCD_DEVICE` when the
-interface layout changes.
+The bridge is USB 303A:81F0. Each player is its own "Xbox 360 Controller for Windows", using Windows'
+own xusb22 driver. In receiver mode (the default, `src/bridge_config.h`) it behaves like an Xbox 360
+wireless receiver: a player shows up in games only while its pad is connected. There is also a "Stadia S3
+Bridge" debug interface (WinUSB). Windows caches the MS OS descriptor answer per VID/PID/bcdDevice, so
+`src/usb_desc.c` bumps `BRIDGE_BCD_DEVICE` whenever the interface layout changes.
 
 ## Status
 
 - **M0** toolchain ✅
 - **M1** USB-OTG smoke test on the board (Arduino) ✅ — commit 85a21a5
-- **M2** ESP-IDF skeleton ✅ — esp_tinyusb CDC log port, button-free re-flash from our own firmware
+- **M2** ESP-IDF skeleton ✅ — esp_tinyusb, button-free re-flash from our own firmware
 - **M3** one XInput (Xbox 360) player ✅ — test pattern at ~250 Hz, rumble reaches the firmware
-- Next: **M4** — four players (try the wireless-receiver mode `XUSB20`, fall back to wired ×4).
+- **M4** four XInput players ✅ — wireless-receiver mode (slots appear/disappear, battery, power-off),
+  wired mode as fallback, logs and re-flash over a zero-endpoint debug interface
+- Next: **M5** — Bluetooth: pair one Stadia pad (needs the U.FL antenna attached, and you holding
+  Stadia + Y).

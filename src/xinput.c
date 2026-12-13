@@ -8,6 +8,7 @@
 
 #include "device/usbd_pvt.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "tusb.h"
 
 static const char *TAG = "xinput";
@@ -28,6 +29,8 @@ typedef struct {
     volatile bool want_connected;    // receiver mode: what the bridge says
     volatile bool told_connected;    // receiver mode: what the host was last told
     volatile bool presence_pending;  // receiver mode: (re)send the presence packet
+    volatile bool announce_pending;  // receiver mode: send the pad's announce + battery packets
+    uint8_t announce_step;
     CFG_TUSB_MEM_ALIGN uint8_t in_buf[XINPUT_EP_SIZE];
     CFG_TUSB_MEM_ALIGN uint8_t out_buf[XINPUT_EP_SIZE];
 } xinput_itf_t;
@@ -86,7 +89,41 @@ void xinput_poll(void)
         if (send_in(i, msg, sizeof(msg))) {
             p->presence_pending = false;
             p->told_connected = connected;
+            p->announce_pending = connected;
+            p->announce_step = 0;
             ESP_LOGI(TAG, "player %u presence -> %s", i + 1, connected ? "connected" : "gone");
+        }
+    }
+    for (uint8_t i = 0; i < XINPUT_MAX_PLAYERS; i++) {
+        xinput_itf_t *p = &s_itf[i];
+        if (!xinput_ready(i) || p->presence_pending || !p->announce_pending || !p->told_connected) {
+            continue;
+        }
+        // What a real pad sends after 08 80 (captures in libxenon usbctrl.c and the octet project):
+        // announce 00 0f 00 f0 f0 cc <serial:7> 00 00 05 13 e7 20 1d ..., then battery 00 00 00 13 <level>.
+        uint8_t m[29] = {0};
+        if (p->announce_step == 0) {
+            static const uint8_t head[6] = {0x00, 0x0F, 0x00, 0xF0, 0xF0, 0xCC};
+            // Bytes 13..28 after the serial, from a real capture (octet issue #10). Byte 25 is what Windows
+            // reads as the XInput subtype: low bits = subtype (1 gamepad, 2 wheel), bit 7 = force feedback
+            // supported (XINPUT_CAPS_FFB_SUPPORTED). Found by trying variants against xusb22 (M4).
+            static const uint8_t tail[16] = {0xA0, 0x00, 0x03, 0x13, 0xE7, 0x20, 0x1D, 0x30,
+                                             0x03, 0x40, 0x01, 0x50, 0x81, 0xFF, 0xFF, 0xFF};
+            uint8_t mac[6];
+            esp_efuse_mac_get_default(mac);
+            memcpy(m, head, sizeof(head));
+            memcpy(&m[6], mac, 6);
+            m[12] = i;   // 7-byte serial: chip MAC + player, unique per slot
+            memcpy(&m[13], tail, sizeof(tail));
+        } else {
+            m[3] = 0x13;
+            m[4] = 0xE6;   // battery level as a real pad reports it (full-ish)
+        }
+        if (send_in(i, m, sizeof(m))) {
+            ESP_LOGI(TAG, "player %u: sent %s", i + 1, p->announce_step == 0 ? "announce" : "battery status");
+            if (++p->announce_step >= 2) {
+                p->announce_pending = false;
+            }
         }
     }
 #endif
@@ -110,7 +147,7 @@ bool xinput_send(uint8_t player, const xinput_gamepad_t *pad)
     }
 #if BRIDGE_RECEIVER_MODE
     xinput_itf_t *p = &s_itf[player];
-    if (!p->told_connected || p->presence_pending) {
+    if (!p->told_connected || p->presence_pending || p->announce_pending) {
         return false;
     }
     uint8_t w[29] = {0x00, 0x01, 0x00, 0xF0};
@@ -159,6 +196,8 @@ static void handle_out(uint8_t player, const uint8_t *m, uint32_t len)
         }
     } else if (len >= 4 && m[0] == 0x08 && m[1] == 0x00 && m[2] == 0x0F && m[3] == 0xC0) {
         s_itf[player].presence_pending = true;   // presence inquiry: answer with the current state
+    } else if (len >= 4 && m[0] == 0x00 && m[1] == 0x00 && (m[2] == 0x00 || m[2] == 0x02) && (m[3] == 0x40 || m[3] == 0x80)) {
+        // 00 00 00 40 and 00 00 02 80: sent by Windows after every connect; meaning unknown, no answer needed.
     } else {
         log_unknown(player, m, len);
     }
@@ -186,6 +225,7 @@ static void reset_all(void)
         p->open = false;
         p->ep_in = p->ep_out = 0;
         p->told_connected = false;
+        p->announce_pending = false;
         p->presence_pending = true;   // tell the host the state again after every (re)configuration
     }
 }

@@ -10,7 +10,11 @@
 //               length byte 0x13, 29 bytes in all
 //           OUT rumble 00 01 0F C0 00 <left> <right> ..., LED 00 00 08 <0x40+pattern> ...,
 //               presence inquiry 08 00 0F C0 ..., power off 00 00 08 C0 ... (12 bytes each)
-// (Receiver formats from the Linux xpad driver, drivers/input/joystick/xpad.c.)
+//           After 08 80 the pad sends an announce 00 0f 00 f0 f0 cc <serial:7> ... (29 bytes; byte 25 =
+//           XInput subtype | 0x80 for force feedback) and a battery status 00 00 00 13 <level>. Without the
+//           announce, xusb22 keeps the slot "not connected".
+// (Receiver formats from the Linux xpad driver, libxenon's usbctrl.c captures, and a real receiver capture
+// in github.com/sub0x00001/octet issue #10; the subtype byte was found by experiment against xusb22.)
 #pragma once
 
 #include <stdbool.h>

@@ -63,26 +63,25 @@ output reports). Permissive licence. Fallback if it misbehaves with the Stadia: 
 - Works in Steam and in every Windows game, with rumble, using Windows' own driver.
 - Our own VID/PID; each player interface gets an MS OS 2.0 function subset with a compatible ID so
   xusb22 binds to it (the first plan said MS OS 1.0; 2.0 is what works with esp_tinyusb, see facts).
-- Preferred: **wireless-receiver mode (`XUSB20`)**. The receiver protocol has per-slot
-  connect/disconnect messages and battery level, so a pad that is off simply isn't there.
-- Fallback: **wired mode (`XUSB10`)** ×4. All four controllers always exist in Windows; absent
-  pads report neutral.
+- **Chosen and verified (M4): wireless-receiver mode (`XUSB20`)**, `BRIDGE_RECEIVER_MODE 1` in
+  `src/bridge_config.h`. A slot exists in Windows only while its pad is connected, XInput slots are
+  handed out in connect order like real wireless pads, battery level is reported, and Windows' "turn
+  off controller" reaches the firmware as a power-off for that pad.
+- Fallback, also verified: **wired mode (`XUSB10`)** ×4 (`BRIDGE_RECEIVER_MODE 0`). All four
+  controllers always exist in Windows; absent pads report neutral.
 - Rejected: generic HID (no rumble in Steam), impersonating a wired Stadia (needs Google's VID/PID,
   only Steam/SDL would get rumble).
 
 ### USB endpoint budget (the real limit)
 
-The S3's USB-OTG block has only a handful of endpoints besides EP0 (ESP-IDF docs: 6 = 5 IN/OUT + 1 IN;
-TinyUSB reports point to about 4 usable IN endpoints). Each XInput player needs one interrupt IN and
-one interrupt OUT, and a CDC serial port needs two more IN. So:
-
-- Development builds: 1–2 XInput players + CDC serial for logs.
-- Four-player build: four XInput interfaces and **no CDC**. The XIAO has only one USB-C port, so logs
-  and commands move to a **debug interface with zero endpoints**: Windows binds WinUSB to it through
-  the same MS OS descriptor (compatible ID `WINUSB`), and a host tool reads a log ring buffer and sends
-  commands (reboot to download, forget pads, …) as vendor control requests on EP0. Costs no endpoints.
-  Fallback: UART0 on the XIAO's D6 (GPIO43, TX) / D7 (GPIO44, RX) pads with a USB-serial adapter.
-- Verify the real limit on this chip early (M4), before building the BLE side around it.
+The S3's USB-OTG block has 5 IN endpoints including EP0. Each XInput player needs one interrupt IN
+and one interrupt OUT, and a CDC serial port needs two more IN. Measured in M4: four players
+(IN 0x81–0x84, OUT 0x01–0x04) fit exactly, so there is **no CDC port**. The XIAO has only one USB-C
+port, so logs and commands go through a **debug interface with zero endpoints** (`src/debug_if.c`):
+Windows binds WinUSB to it through the MS OS 2.0 descriptor (compatible ID `WINUSB` plus a
+DeviceInterfaceGUIDs property), and `tools/bridge.py` reads a 16 KB log ring buffer and sends commands
+(reboot to download, test pattern, presence) as vendor control requests on EP0. Fallback if USB is
+dead: UART0 on the XIAO's D6 (GPIO43, TX) / D7 (GPIO44, RX) pads, where ESP_LOG also goes.
 
 ### Board specifics (XIAO ESP32S3)
 
@@ -94,10 +93,12 @@ one interrupt OUT, and a CDC serial port needs two more IN. So:
 
 ### Developer loop without buttons
 
-A "reboot into download mode" hook (CDC 1200-baud touch now, the debug interface's vendor request in
-the four-player build) so the board is re-flashed without pressing BOOT/RESET. Host test tools in `tools/`:
-`hid_dump.py` (HID descriptors and reports) and `xinput_test.py` (XInputGetState / XInputSetState
-through `xinput1_4.dll`) so USB behaviour is checked by script, not by eye.
+`pio run -t upload` needs no port and no buttons: `tools/pio_upload.py` (a PlatformIO pre-upload
+hook) asks the firmware over the debug interface to reboot into ROM download mode, finds the ROM port
+by VID/PID (303A:1001) and uploads there. Host test tools in `tools/`: `bridge.py` (log, pattern,
+connect, reboot-download), `xinput_test.py` (XInput state, capabilities, battery, rumble, power-off
+through `xinput1_4.dll`, the API games use) and `hid_dump.py` (HID descriptors and reports), so USB
+behaviour is checked by script, not by eye.
 
 ## Milestones
 
@@ -117,9 +118,12 @@ certain part and can be tested without anyone pressing buttons.
   and the firmware logs the rumble values the script sends. ✅ Verified: "Xbox 360 Controller for
   Windows", XInput slot 0 reads the pattern at ~250 reports/s, rumble 200/50 and 0/0 arrive in the
   log, and the button-free re-flash still works with the composite device.
-- [ ] **M4 — Four XInput players.** Try receiver mode (`XUSB20`, per-slot connect/disconnect, battery),
+- [x] **M4 — Four XInput players.** Try receiver mode (`XUSB20`, per-slot connect/disconnect, battery),
   fall back to wired ×4. Measure the endpoint limit. *Done when:* four slots appear/disappear on command
-  and each takes rumble.
+  and each takes rumble. ✅ Both modes verified; receiver mode chosen. Four players + the zero-endpoint
+  debug interface fit the endpoint budget. In receiver mode XInput reports four gamepads (subtype 1,
+  flags FFB | wireless | voice | PMD), slots appear and disappear with `bridge.py connect`, rumble
+  reaches each player, and XInputPowerOffController on a slot reaches the firmware as a power-off.
 - [ ] **M5 — BLE: one pad.** NimBLE + esp_hidh: pair and bond one Stadia, log its Report Map
   (compare with docs/stadia-hid.md) and reports, send rumble. *Lars:* hold Stadia + Y to pair.
 - [ ] **M6 — Bridge one pad.** Stadia → XInput slot, rumble back, neutral on disconnect.
@@ -132,9 +136,14 @@ certain part and can be tested without anyone pressing buttons.
 
 ## Risks and open questions
 
-- **Endpoint budget** may cap players with rumble below four. Mitigation: measure in M4; worst case
-  a second S3 (both boards are cheap).
-- **XUSB20 without the receiver's headset interfaces** may not bind. Fallback XUSB10.
+- ~~Endpoint budget may cap players below four~~: four fit (M4).
+- ~~XUSB20 without the receiver's headset interfaces may not bind~~: it binds (M4). The headset
+  interfaces aren't needed.
+- **Receiver-mode details found by experiment, not from a spec:** Windows keeps a slot "not connected"
+  until the pad sends the announce packet after `08 80`. Byte 25 of the announce is the XInput subtype
+  (bit 7 = force feedback). Windows sends `00 00 00 40` and `00 00 02 80` after each connect; they're
+  ignored without visible harm. The battery byte `00 00 00 13 <level>` reads as "unknown, full"; map
+  the Stadia's real battery level onto it in M8.
 - **Windows caches MS OS descriptor answers** per VID/PID/bcdDevice: bump bcdDevice whenever
   descriptors change, or clear `usbflags` in the registry.
 - **Stadia BLE quirks** (RPA addresses, security level, connection parameters) unknown until M5.

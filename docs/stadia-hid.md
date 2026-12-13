@@ -1,0 +1,51 @@
+# Stadia controller HID reports
+
+Read on 2026-12-13 from a Stadia controller in Bluetooth mode, plugged in over USB
+(`18D1:9400`, interface 1, "Stadia Controller rev. A") with `tools/hid_dump.py`.
+The Linux `hid-google-stadiaff` driver binds the same VID/PID over USB and Bluetooth,
+so the BLE Report Map is expected to be identical. Check it at the BLE milestone (M5).
+
+Raw report descriptor (188 bytes):
+
+```
+05010905a10185030939150025073500463b0165147504950181427504950181030509091209110914091309
+0d090c090b090f090e090809070905090409020901150025017501950f45006500810275019501810305010901a10009300931150126ff007508950
+28102c00901a10009320935150126ff00750895028102c0050209c509c4150026ff00750895028102050c09e909ea09cd1500250175019503810275
+05950181038505050f0997150027ffff0000751095029102c0
+```
+
+## Input report 3 (11 bytes including the ID)
+
+| Byte | Bits | Content |
+|---|---|---|
+| 0 | | Report ID `0x03` |
+| 1 | 0–3 | Hat switch, 0–7 = N, NE, E … NW, 8+ = centred (null state) |
+| 1 | 4–7 | padding |
+| 2–3 | 0–14 | 15 buttons, LSB first, in descriptor usage order: Button 18, 17, 20, 19, 13, 12, 11, 15, 14, 8, 7, 5, 4, 2, 1 |
+| 3 | 7 | padding |
+| 4 | | Left stick X, 1–255, centre 128 |
+| 5 | | Left stick Y, 1–255, centre 128 |
+| 6 | | Right stick X (usage Z), 1–255 |
+| 7 | | Right stick Y (usage Rz), 1–255 |
+| 8 | | Left trigger (usage Brake), 0–255 |
+| 9 | | Right trigger (usage Accelerator), 0–255 |
+| 10 | 0–2 | Consumer: Volume Up, Volume Down, Play/Pause (likely Assistant / Capture / Options; to confirm) |
+
+The physical button behind each bit is not confirmed yet: press each one with
+`tools/hid_dump.py --seconds 60` running. SDL's Stadia driver reads byte 2/3 masks; confirm against it
+rather than guessing.
+
+## Output report 5: rumble (5 bytes including the ID)
+
+| Byte | Content |
+|---|---|
+| 0 | Report ID `0x05` |
+| 1–2 | Strong (left, low-frequency) motor, uint16 little-endian, 0–65535 |
+| 3–4 | Weak (right, high-frequency) motor, uint16 little-endian, 0–65535 |
+
+Bluepad32 sends the same report over BLE (`STADIA_RUMBLE_REPORT_ID 0x05`, two `uint16_t`,
+8-bit magnitude shifted left by 8).
+
+## Behaviour seen
+
+- Over USB the controller sends input reports only when something changes (2 s idle produced none).

@@ -1,0 +1,607 @@
+// Bluetooth LE side. See pads.h.
+
+#include "pads.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "host/ble_hs.h"
+#include "host/util/util.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+
+void ble_store_config_init(void);   // NimBLE's NVS-backed bond store (no public header in ESP-IDF 5.5)
+
+static const char *TAG = "pads";
+
+#define UUID_HID_SERVICE 0x1812
+#define UUID_REPORT_MAP 0x2A4B
+#define UUID_REPORT 0x2A4D
+#define UUID_REPORT_REF 0x2908
+#define UUID_CCCD 0x2902
+#define APPEARANCE_GAMEPAD 0x03C4
+
+#define STADIA_INPUT_REPORT_ID 3
+#define STADIA_RUMBLE_REPORT_ID 5
+#define REPORT_TYPE_INPUT 1
+#define REPORT_TYPE_OUTPUT 2
+
+#define MAX_CHRS 24
+#define REPORT_MAP_MAX 512
+
+typedef enum { PAD_FREE = 0, PAD_CONNECTING, PAD_SECURING, PAD_SETUP, PAD_READY } pad_state_t;
+
+typedef struct {
+    pad_state_t state;
+    uint16_t conn;
+    ble_addr_t addr;
+    uint16_t input_handle;    // value handle of input report 3
+    uint16_t rumble_handle;   // value handle of output report 5
+    bool rumble_no_rsp;
+    uint8_t rumble_sent[2];
+    bool rumble_valid;
+} pad_t;
+
+typedef enum { EV_ENCRYPTED, EV_DISCONNECTED, EV_CONNECT_FAILED } ev_type_t;
+typedef struct {
+    ev_type_t type;
+    uint8_t slot;
+    int reason;
+} ev_t;
+
+static pads_callbacks_t s_cb;
+static pad_t s_pads[PADS_MAX];
+static uint8_t s_own_addr_type;
+static volatile bool s_synced;
+static volatile bool s_pairing = true;
+static volatile bool s_connecting;
+static QueueHandle_t s_events;
+static volatile uint32_t s_adv_devices;
+static volatile int8_t s_adv_best_rssi = -128;
+
+static int gap_event(struct ble_gap_event *event, void *arg);
+static void scan_start(void);
+
+static const char *addr_str(const ble_addr_t *a, char buf[24])
+{
+    snprintf(buf, 24, "%02x:%02x:%02x:%02x:%02x:%02x/%u", a->val[5], a->val[4], a->val[3], a->val[2], a->val[1],
+             a->val[0], a->type);
+    return buf;
+}
+
+static int slot_by_conn(uint16_t conn)
+{
+    for (int i = 0; i < PADS_MAX; i++) {
+        if (s_pads[i].state != PAD_FREE && s_pads[i].conn == conn) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int free_slot(void)
+{
+    for (int i = 0; i < PADS_MAX; i++) {
+        if (s_pads[i].state == PAD_FREE) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static bool is_bonded(const ble_addr_t *addr)
+{
+    struct ble_store_key_sec key = {0};
+    struct ble_store_value_sec value;
+    key.peer_addr = *addr;
+    return ble_store_read_peer_sec(&key, &value) == 0;
+}
+
+static bool already_connected(const ble_addr_t *addr)
+{
+    for (int i = 0; i < PADS_MAX; i++) {
+        if (s_pads[i].state != PAD_FREE && ble_addr_cmp(&s_pads[i].addr, addr) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// --- Scanning ------------------------------------------------------------------------------------
+
+static void handle_adv(const struct ble_gap_disc_desc *d)
+{
+    s_adv_devices++;   // duplicates are filtered per scan, so this counts devices heard
+    if (d->rssi > s_adv_best_rssi && d->rssi < 20) {
+        s_adv_best_rssi = d->rssi;
+    }
+    if (d->event_type != BLE_HCI_ADV_RPT_EVTYPE_ADV_IND && d->event_type != BLE_HCI_ADV_RPT_EVTYPE_DIR_IND) {
+        return;   // not connectable
+    }
+    struct ble_hs_adv_fields f;
+    if (ble_hs_adv_parse_fields(&f, d->data, d->length_data) != 0) {
+        return;
+    }
+    bool hid = false;
+    for (int i = 0; i < f.num_uuids16; i++) {
+        hid |= ble_uuid_u16(&f.uuids16[i].u) == UUID_HID_SERVICE;
+    }
+    char name[32] = {0};
+    if (f.name && f.name_len) {
+        memcpy(name, f.name, f.name_len < sizeof(name) - 1 ? f.name_len : sizeof(name) - 1);
+    }
+    const bool bonded = is_bonded(&d->addr);
+    const bool stadia = hid && (strncmp(name, "Stadia", 6) == 0 || (f.appearance_is_present && f.appearance == APPEARANCE_GAMEPAD));
+    if (!hid && !bonded && d->event_type != BLE_HCI_ADV_RPT_EVTYPE_DIR_IND) {
+        return;
+    }
+
+    char a[24];
+    ESP_LOGI(TAG, "adv %s rssi %d type %u name '%s' appearance 0x%04x hid %d bonded %d", addr_str(&d->addr, a),
+             d->rssi, d->event_type, name, f.appearance_is_present ? f.appearance : 0, hid, bonded);
+
+    if (!(bonded || (s_pairing && stadia)) || already_connected(&d->addr) || s_connecting) {
+        return;
+    }
+    const int slot = free_slot();
+    if (slot < 0) {
+        return;
+    }
+    ble_gap_disc_cancel();
+    pad_t *p = &s_pads[slot];
+    memset(p, 0, sizeof(*p));
+    p->state = PAD_CONNECTING;
+    p->addr = d->addr;
+    s_connecting = true;
+    ESP_LOGI(TAG, "slot %d: connecting to %s (%s)", slot, addr_str(&d->addr, a), bonded ? "bonded" : "new");
+    int rc = ble_gap_connect(s_own_addr_type, &d->addr, 10000, NULL, gap_event, (void *)(intptr_t)slot);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "ble_gap_connect failed: %d", rc);
+        p->state = PAD_FREE;
+        s_connecting = false;
+        scan_start();
+    }
+}
+
+static void scan_start(void)
+{
+    if (!s_synced || s_connecting || ble_gap_disc_active() || free_slot() < 0) {
+        return;
+    }
+    struct ble_gap_disc_params params = {
+        .itvl = 0x60,       // 60 ms
+        .window = 0x30,     // 30 ms: leave air time for connected pads
+        .filter_policy = BLE_HCI_SCAN_FILT_NO_WL,
+        .limited = 0,
+        .passive = 0,       // active: scan responses carry the name
+        .filter_duplicates = 1,
+    };
+    int rc = ble_gap_disc(s_own_addr_type, BLE_HS_FOREVER, &params, gap_event, NULL);
+    if (rc != 0 && rc != BLE_HS_EALREADY) {
+        ESP_LOGW(TAG, "scan start failed: %d", rc);
+    } else {
+        ESP_LOGI(TAG, "scanning (pairing %s)", s_pairing ? "on" : "off");
+    }
+}
+
+// --- GAP events (host task) -----------------------------------------------------------------------
+
+static void post(ev_type_t type, int slot, int reason)
+{
+    ev_t ev = {.type = type, .slot = (uint8_t)slot, .reason = reason};
+    xQueueSend(s_events, &ev, 0);
+}
+
+static int gap_event(struct ble_gap_event *event, void *arg)
+{
+    const int arg_slot = (int)(intptr_t)arg;
+    struct ble_gap_conn_desc desc;
+    int slot;
+
+    switch (event->type) {
+    case BLE_GAP_EVENT_DISC:
+        handle_adv(&event->disc);
+        return 0;
+
+    case BLE_GAP_EVENT_DISC_COMPLETE:
+        return 0;
+
+    case BLE_GAP_EVENT_CONNECT:
+        s_connecting = false;
+        if (event->connect.status != 0) {
+            ESP_LOGW(TAG, "slot %d: connect failed, status %d", arg_slot, event->connect.status);
+            post(EV_CONNECT_FAILED, arg_slot, event->connect.status);
+            return 0;
+        }
+        s_pads[arg_slot].conn = event->connect.conn_handle;
+        s_pads[arg_slot].state = PAD_SECURING;
+        ESP_LOGI(TAG, "slot %d: connected (conn %u), starting encryption", arg_slot, event->connect.conn_handle);
+        ble_gap_security_initiate(event->connect.conn_handle);
+        scan_start();
+        return 0;
+
+    case BLE_GAP_EVENT_ENC_CHANGE:
+        slot = slot_by_conn(event->enc_change.conn_handle);
+        if (slot < 0) {
+            return 0;
+        }
+        if (event->enc_change.status == 0 && ble_gap_conn_find(event->enc_change.conn_handle, &desc) == 0) {
+            ESP_LOGI(TAG, "slot %d: encrypted, bonded %d, key size %u", slot, desc.sec_state.bonded,
+                     desc.sec_state.key_size);
+            post(EV_ENCRYPTED, slot, 0);
+        } else {
+            ESP_LOGW(TAG, "slot %d: encryption failed, status %d", slot, event->enc_change.status);
+            ble_gap_terminate(event->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        }
+        return 0;
+
+    case BLE_GAP_EVENT_REPEAT_PAIRING:
+        // The pad lost its bond with us (e.g. it was re-paired elsewhere): forget ours and pair again.
+        if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
+            ble_store_util_delete_peer(&desc.peer_id_addr);
+        }
+        ESP_LOGI(TAG, "repeat pairing: old bond deleted");
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
+
+    case BLE_GAP_EVENT_PASSKEY_ACTION:
+        ESP_LOGW(TAG, "passkey action %d requested (not supported)", event->passkey.params.action);
+        return 0;
+
+    case BLE_GAP_EVENT_DISCONNECT:
+        slot = slot_by_conn(event->disconnect.conn.conn_handle);
+        ESP_LOGI(TAG, "slot %d: disconnected, reason 0x%x", slot, event->disconnect.reason);
+        if (slot >= 0) {
+            post(EV_DISCONNECTED, slot, event->disconnect.reason);
+        }
+        return 0;
+
+    case BLE_GAP_EVENT_CONN_UPDATE:
+        if (ble_gap_conn_find(event->conn_update.conn_handle, &desc) == 0) {
+            ESP_LOGI(TAG, "slot %d: connection interval %u.%02u ms, latency %u, timeout %u ms",
+                     slot_by_conn(event->conn_update.conn_handle), desc.conn_itvl * 125 / 100,
+                     desc.conn_itvl * 125 % 100, desc.conn_latency, desc.supervision_timeout * 10);
+        }
+        return 0;
+
+    case BLE_GAP_EVENT_MTU:
+        ESP_LOGI(TAG, "slot %d: MTU %u", slot_by_conn(event->mtu.conn_handle), event->mtu.value);
+        return 0;
+
+    case BLE_GAP_EVENT_NOTIFY_RX: {
+        slot = slot_by_conn(event->notify_rx.conn_handle);
+        if (slot < 0 || s_pads[slot].state != PAD_READY || event->notify_rx.attr_handle != s_pads[slot].input_handle) {
+            return 0;
+        }
+        uint8_t buf[32];
+        uint16_t len = OS_MBUF_PKTLEN(event->notify_rx.om);
+        if (len > sizeof(buf)) {
+            len = sizeof(buf);
+        }
+        os_mbuf_copydata(event->notify_rx.om, 0, len, buf);
+        if (s_cb.input) {
+            s_cb.input((uint8_t)slot, buf, len);
+        }
+        return 0;
+    }
+
+    default:
+        return 0;
+    }
+}
+
+// --- Blocking GATT helpers (worker task; callbacks run on the host task) ---------------------------
+
+static SemaphoreHandle_t s_gatt_sem;
+static volatile int s_gatt_status;
+
+typedef struct {
+    uint16_t start, end;
+} svc_range_t;
+
+typedef struct {
+    uint16_t def, val, uuid;
+    uint8_t props;
+    uint16_t ref, cccd;
+} chr_t;
+
+static chr_t s_chrs[MAX_CHRS];
+static int s_nchrs;
+static uint8_t s_read_buf[REPORT_MAP_MAX];
+static uint16_t s_read_len;
+
+static int gatt_wait(int rc)
+{
+    if (rc != 0) {
+        return rc;
+    }
+    if (xSemaphoreTake(s_gatt_sem, pdMS_TO_TICKS(5000)) != pdTRUE) {
+        return BLE_HS_ETIMEOUT;
+    }
+    return s_gatt_status;
+}
+
+static void gatt_done(int status)
+{
+    s_gatt_status = status;
+    xSemaphoreGive(s_gatt_sem);
+}
+
+static int on_svc(uint16_t conn, const struct ble_gatt_error *error, const struct ble_gatt_svc *svc, void *arg)
+{
+    if (error->status == 0) {
+        svc_range_t *r = arg;
+        r->start = svc->start_handle;
+        r->end = svc->end_handle;
+    } else {
+        gatt_done(error->status == BLE_HS_EDONE ? 0 : error->status);
+    }
+    return 0;
+}
+
+static int on_chr(uint16_t conn, const struct ble_gatt_error *error, const struct ble_gatt_chr *chr, void *arg)
+{
+    if (error->status == 0) {
+        if (s_nchrs < MAX_CHRS) {
+            chr_t *c = &s_chrs[s_nchrs++];
+            memset(c, 0, sizeof(*c));
+            c->def = chr->def_handle;
+            c->val = chr->val_handle;
+            c->uuid = ble_uuid_u16(&chr->uuid.u);
+            c->props = chr->properties;
+        }
+    } else {
+        gatt_done(error->status == BLE_HS_EDONE ? 0 : error->status);
+    }
+    return 0;
+}
+
+static int on_dsc(uint16_t conn, const struct ble_gatt_error *error, uint16_t chr_val, const struct ble_gatt_dsc *dsc,
+                  void *arg)
+{
+    if (error->status == 0) {
+        chr_t *c = arg;
+        const uint16_t u = ble_uuid_u16(&dsc->uuid.u);
+        if (u == UUID_REPORT_REF) {
+            c->ref = dsc->handle;
+        } else if (u == UUID_CCCD) {
+            c->cccd = dsc->handle;
+        }
+    } else {
+        gatt_done(error->status == BLE_HS_EDONE ? 0 : error->status);
+    }
+    return 0;
+}
+
+static int on_read(uint16_t conn, const struct ble_gatt_error *error, struct ble_gatt_attr *attr, void *arg)
+{
+    const bool is_long = arg != NULL;
+    if (error->status == 0 && attr) {
+        uint16_t n = OS_MBUF_PKTLEN(attr->om);
+        if (s_read_len + n > sizeof(s_read_buf)) {
+            n = sizeof(s_read_buf) - s_read_len;
+        }
+        os_mbuf_copydata(attr->om, 0, n, s_read_buf + s_read_len);
+        s_read_len += n;
+        if (!is_long) {
+            gatt_done(0);
+        }
+    } else {
+        gatt_done(error->status == BLE_HS_EDONE ? 0 : error->status);
+    }
+    return 0;
+}
+
+static int on_write(uint16_t conn, const struct ble_gatt_error *error, struct ble_gatt_attr *attr, void *arg)
+{
+    gatt_done(error->status);
+    return 0;
+}
+
+// Discover the HID service, read the Report Map, find input report 3 and output report 5, subscribe.
+static int setup_pad(int slot)
+{
+    pad_t *p = &s_pads[slot];
+    const uint16_t conn = p->conn;
+    static const ble_uuid16_t hid_uuid = BLE_UUID16_INIT(UUID_HID_SERVICE);
+    svc_range_t svc = {0};
+    int rc = gatt_wait(ble_gattc_disc_svc_by_uuid(conn, &hid_uuid.u, on_svc, &svc));
+    if (rc != 0 || svc.start == 0) {
+        ESP_LOGE(TAG, "slot %d: no HID service (rc %d)", slot, rc);
+        return rc ? rc : BLE_HS_ENOENT;
+    }
+    s_nchrs = 0;
+    rc = gatt_wait(ble_gattc_disc_all_chrs(conn, svc.start, svc.end, on_chr, NULL));
+    if (rc != 0) {
+        return rc;
+    }
+    for (int i = 0; i < s_nchrs; i++) {
+        const uint16_t end = (i + 1 < s_nchrs) ? s_chrs[i + 1].def - 1 : svc.end;
+        if (s_chrs[i].uuid == UUID_REPORT && end > s_chrs[i].val) {
+            rc = gatt_wait(ble_gattc_disc_all_dscs(conn, s_chrs[i].val, end, on_dsc, &s_chrs[i]));
+            if (rc != 0) {
+                return rc;
+            }
+        }
+    }
+
+    for (int i = 0; i < s_nchrs; i++) {
+        chr_t *c = &s_chrs[i];
+        if (c->uuid == UUID_REPORT_MAP) {
+            s_read_len = 0;
+            rc = gatt_wait(ble_gattc_read_long(conn, c->val, 0, on_read, (void *)1));
+            ESP_LOGI(TAG, "slot %d: Report Map, %u bytes (rc %d):", slot, s_read_len, rc);
+            ESP_LOG_BUFFER_HEX(TAG, s_read_buf, s_read_len);
+        } else if (c->uuid == UUID_REPORT && c->ref) {
+            s_read_len = 0;
+            rc = gatt_wait(ble_gattc_read(conn, c->ref, on_read, NULL));
+            if (rc != 0 || s_read_len < 2) {
+                ESP_LOGW(TAG, "slot %d: report reference 0x%04x unreadable (rc %d)", slot, c->ref, rc);
+                continue;
+            }
+            const uint8_t id = s_read_buf[0], type = s_read_buf[1];
+            ESP_LOGI(TAG, "slot %d: report id %u type %u at handle 0x%04x props 0x%02x cccd 0x%04x", slot, id, type,
+                     c->val, c->props, c->cccd);
+            if (id == STADIA_INPUT_REPORT_ID && type == REPORT_TYPE_INPUT) {
+                p->input_handle = c->val;
+                if (c->cccd) {
+                    const uint8_t on[2] = {0x01, 0x00};
+                    rc = gatt_wait(ble_gattc_write_flat(conn, c->cccd, on, sizeof(on), on_write, NULL));
+                    ESP_LOGI(TAG, "slot %d: subscribed to input report %u (rc %d)", slot, id, rc);
+                }
+            } else if (id == STADIA_RUMBLE_REPORT_ID && type == REPORT_TYPE_OUTPUT) {
+                p->rumble_handle = c->val;
+                p->rumble_no_rsp = c->props & BLE_GATT_CHR_PROP_WRITE_NO_RSP;
+            }
+        }
+    }
+    if (!p->input_handle) {
+        ESP_LOGE(TAG, "slot %d: no input report %d", slot, STADIA_INPUT_REPORT_ID);
+        return BLE_HS_ENOENT;
+    }
+    return 0;
+}
+
+static void worker_task(void *arg)
+{
+    for (;;) {
+        ev_t ev;
+        if (xQueueReceive(s_events, &ev, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        pad_t *p = &s_pads[ev.slot];
+        switch (ev.type) {
+        case EV_ENCRYPTED:
+            p->state = PAD_SETUP;
+            if (setup_pad(ev.slot) == 0) {
+                p->state = PAD_READY;
+                ESP_LOGI(TAG, "slot %d: ready", ev.slot);
+                if (s_cb.connected) {
+                    s_cb.connected(ev.slot, true);
+                }
+            } else {
+                ble_gap_terminate(p->conn, BLE_ERR_REM_USER_CONN_TERM);
+            }
+            break;
+        case EV_DISCONNECTED: {
+            const bool was_ready = p->state == PAD_READY;
+            memset(p, 0, sizeof(*p));
+            if (was_ready && s_cb.connected) {
+                s_cb.connected(ev.slot, false);
+            }
+            scan_start();
+            break;
+        }
+        case EV_CONNECT_FAILED:
+            memset(p, 0, sizeof(*p));
+            scan_start();
+            break;
+        }
+    }
+}
+
+// --- Host lifecycle --------------------------------------------------------------------------------
+
+static void on_sync(void)
+{
+    ble_hs_util_ensure_addr(0);
+    ble_hs_id_infer_auto(0, &s_own_addr_type);
+    uint8_t a[6] = {0};
+    ble_hs_id_copy_addr(s_own_addr_type, a, NULL);
+    ESP_LOGI(TAG, "BLE up, own address %02x:%02x:%02x:%02x:%02x:%02x", a[5], a[4], a[3], a[2], a[1], a[0]);
+    s_synced = true;
+    scan_start();
+}
+
+static void on_reset(int reason)
+{
+    s_synced = false;
+    ESP_LOGW(TAG, "BLE host reset, reason %d", reason);
+}
+
+static void host_task(void *param)
+{
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+void pads_init(const pads_callbacks_t *cb)
+{
+    s_cb = *cb;
+    s_events = xQueueCreate(16, sizeof(ev_t));
+    s_gatt_sem = xSemaphoreCreateBinary();
+    xTaskCreate(worker_task, "pads", 4096, NULL, 4, NULL);
+
+    ESP_ERROR_CHECK(nimble_port_init());
+    ble_hs_cfg.sync_cb = on_sync;
+    ble_hs_cfg.reset_cb = on_reset;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    // "Just works" pairing with bonding; exchange identity keys so bonded pads that use resolvable
+    // private addresses are still recognised.
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_store_config_init();
+    nimble_port_freertos_init(host_task);
+}
+
+void pads_scan_stats(uint32_t *devices, int8_t *best_rssi)
+{
+    *devices = s_adv_devices;
+    *best_rssi = s_adv_best_rssi;
+}
+
+void pads_set_pairing(bool on)
+{
+    s_pairing = on;
+    ESP_LOGI(TAG, "pairing %s", on ? "on" : "off");
+    if (s_synced) {
+        ble_gap_disc_cancel();
+        scan_start();
+    }
+}
+
+void pads_rumble(uint8_t slot, uint8_t strong, uint8_t weak)
+{
+    if (slot >= PADS_MAX) {
+        return;
+    }
+    pad_t *p = &s_pads[slot];
+    if (p->state != PAD_READY || !p->rumble_handle) {
+        return;
+    }
+    if (p->rumble_valid && p->rumble_sent[0] == strong && p->rumble_sent[1] == weak) {
+        return;
+    }
+    // Output report 5 without the ID: uint16 LE strong, uint16 LE weak (8-bit magnitude << 8, as Bluepad32).
+    const uint8_t r[4] = {0x00, strong, 0x00, weak};
+    const int rc = p->rumble_no_rsp ? ble_gattc_write_no_rsp_flat(p->conn, p->rumble_handle, r, sizeof(r))
+                                    : ble_gattc_write_flat(p->conn, p->rumble_handle, r, sizeof(r), NULL, NULL);
+    if (rc == 0) {
+        p->rumble_sent[0] = strong;
+        p->rumble_sent[1] = weak;
+        p->rumble_valid = true;
+    }
+}
+
+void pads_disconnect(uint8_t slot)
+{
+    if (slot < PADS_MAX && s_pads[slot].state != PAD_FREE && s_pads[slot].state != PAD_CONNECTING) {
+        ble_gap_terminate(s_pads[slot].conn, BLE_ERR_REM_USER_CONN_TERM);
+    }
+}
+
+void pads_forget_all(void)
+{
+    for (uint8_t i = 0; i < PADS_MAX; i++) {
+        pads_disconnect(i);
+    }
+    ble_store_clear();
+    ESP_LOGI(TAG, "all bonds deleted");
+}

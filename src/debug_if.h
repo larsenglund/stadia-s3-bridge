@@ -7,6 +7,8 @@
 //   0x11 REBOOT_DOWNLOAD   OUT  reboot into ROM download mode (button-free re-flash)
 //   0x12 PATTERN           OUT  wValue = bitmask of players that run the test pattern
 //   0x13 CONNECT           OUT  wValue = bitmask of players shown as connected (receiver mode)
+//   0x14 PAIRING           OUT  wValue = 1: accept new pads, 0: only reconnect bonded ones
+//   0x15 FORGET_ALL        OUT  delete all pad bonds and drop every pad
 #pragma once
 
 #include <stdbool.h>
@@ -19,6 +21,8 @@ enum {
     DEBUG_REQ_REBOOT_DOWNLOAD = 0x11,
     DEBUG_REQ_PATTERN = 0x12,
     DEBUG_REQ_CONNECT = 0x13,
+    DEBUG_REQ_PAIRING = 0x14,
+    DEBUG_REQ_FORGET_ALL = 0x15,
 };
 
 // Called on the TinyUSB task for every OUT command above. Keep it short; defer real work.

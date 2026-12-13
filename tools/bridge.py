@@ -5,6 +5,8 @@
     uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py pattern 0xF    # test pattern on players 1-4
     uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py pattern 0      # all players idle
     uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py connect 0x3    # receiver mode: players 1-2 present
+    uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py pairing on|off  # accept new pads
+    uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py forget-all     # delete pad bonds
     uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py reboot-download
 
 The request codes match src/debug_if.h. Exit code 2 means the bridge wasn't found.
@@ -25,6 +27,8 @@ REQ_LOG_READ = 0x10
 REQ_REBOOT_DOWNLOAD = 0x11
 REQ_PATTERN = 0x12
 REQ_CONNECT = 0x13
+REQ_PAIRING = 0x14
+REQ_FORGET_ALL = 0x15
 
 VENDOR_ITF_IN = 0xC1   # device-to-host | vendor | interface
 VENDOR_ITF_OUT = 0x41  # host-to-device | vendor | interface
@@ -64,6 +68,9 @@ def main():
     p_pat.add_argument("mask", type=lambda s: int(s, 0))
     p_con = sub.add_parser("connect")
     p_con.add_argument("mask", type=lambda s: int(s, 0))
+    p_pair = sub.add_parser("pairing")
+    p_pair.add_argument("state", choices=["on", "off"])
+    sub.add_parser("forget-all")
     args = ap.parse_args()
 
     dev = open_bridge()
@@ -94,6 +101,10 @@ def main():
         command(dev, REQ_PATTERN, args.mask)
     elif args.cmd == "connect":
         command(dev, REQ_CONNECT, args.mask)
+    elif args.cmd == "pairing":
+        command(dev, REQ_PAIRING, 1 if args.state == "on" else 0)
+    elif args.cmd == "forget-all":
+        command(dev, REQ_FORGET_ALL)
     usb.util.dispose_resources(dev)
     return 0
 

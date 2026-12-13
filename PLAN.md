@@ -52,11 +52,20 @@ rule out four pads with rumble. ESP-IDF through PlatformIO (`framework = espidf`
 55.03.35 → ESP-IDF 5.5.1) lets us set NimBLE's connection count, TinyUSB's interfaces and our own
 USB class driver. Same `pio.exe`, built from PowerShell.
 
-### Decision 2: BLE host = ESP-IDF NimBLE + esp_hidh
+### Decision 2: BLE host = ESP-IDF NimBLE + our own small HID-over-GATT client
 
-ESP-IDF's own HID host handles the HID-over-GATT client work (discovery, report map, notifications,
-output reports). Permissive licence. Fallback if it misbehaves with the Stadia: Bluepad32 on ESP-IDF
-(known Stadia support incl. rumble; built on BTstack, which is free for non-commercial use only).
+The first plan was ESP-IDF's HID host (`esp_hidh`). Reading its NimBLE back end
+(`components/esp_hid/src/nimble_hidh.c`, M5) changed that: it never starts pairing or encryption,
+ignores security events, and opens one device at a time from module-level state. HID over GATT needs an
+encrypted link, and the bridge has to own bonding and reconnects for four pads anyway. So `src/pads.c`
+talks to the pads directly:
+- connect, pair and bond ("just works", identity keys exchanged), and keep bonds in NVS;
+- discover the HID service, read the Report Map (logged), and match reports by their Report Reference;
+- subscribe to input report 3 and write output report 5 for rumble.
+
+The report format is known (docs/stadia-hid.md, SDL), so no generic report-map parser is needed.
+Fallback if NimBLE misbehaves with the Stadia: Bluepad32 on ESP-IDF, which has known Stadia support
+including rumble. It's built on BTstack, which is free for non-commercial use only.
 
 ### Decision 3: USB identity = XInput (Xbox 360), one interface per player
 
@@ -124,8 +133,13 @@ certain part and can be tested without anyone pressing buttons.
   debug interface fit the endpoint budget. In receiver mode XInput reports four gamepads (subtype 1,
   flags FFB | wireless | voice | PMD), slots appear and disappear with `bridge.py connect`, rumble
   reaches each player, and XInputPowerOffController on a slot reaches the firmware as a power-off.
-- [ ] **M5 — BLE: one pad.** NimBLE + esp_hidh: pair and bond one Stadia, log its Report Map
-  (compare with docs/stadia-hid.md) and reports, send rumble. *Lars:* hold Stadia + Y to pair.
+- [ ] **M5 — BLE: one pad.** NimBLE + our own HID-over-GATT client (Decision 2): pair and bond one
+  Stadia, log its Report Map (compare with docs/stadia-hid.md) and reports, send rumble.
+  *Lars:* hold Stadia + Y to pair. Built so far: central with scan → connect → encrypt/bond → HID
+  discovery → subscribe to report 3 → rumble via report 5, bonds in NVS, `bridge.py pairing/forget-all`.
+  The scan works on the board (45 devices heard in 15 s, so the radio and antenna path are fine).
+  M6's bridging (pad slot i → player i, presence follows the link, rumble forwarded) is already
+  wired in, so the pairing test covers M5 and most of M6.
 - [ ] **M6 — Bridge one pad.** Stadia → XInput slot, rumble back, neutral on disconnect.
   *Done when:* a game in Steam plays and rumbles with one pad.
 - [ ] **M7 — Four pads and power behaviour.** Raise NimBLE connections to 4+, stable pad ↔ slot mapping,

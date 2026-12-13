@@ -1,0 +1,37 @@
+// Bluetooth LE side: a NimBLE central that finds Stadia controllers, pairs and bonds with them, and talks
+// HID over GATT (HOGP) directly: discover the HID service, read the Report Map, subscribe to the input
+// report, write the rumble output report. Up to PADS_MAX pads at once; pad slot i is player i for now.
+//
+// Why not esp_hidh (ESP-IDF's HID host)? On NimBLE it never starts pairing or encryption, ignores
+// security events, and opens one device at a time from module-level state. HOGP needs an encrypted link,
+// and the bridge must handle bonding and reconnects for four pads (M7), so the bridge does it itself.
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define PADS_MAX 4
+
+typedef struct {
+    void (*connected)(uint8_t slot, bool connected);                    // pad ready / gone
+    void (*input)(uint8_t slot, const uint8_t *report, uint16_t len);   // input report payload (no report ID)
+} pads_callbacks_t;
+
+// Starts NimBLE (needs NVS initialised). Scanning for new pads starts once the stack is up.
+void pads_init(const pads_callbacks_t *cb);
+
+// Accept new (unbonded) pads while on. Bonded pads are always reconnected when they advertise.
+void pads_set_pairing(bool on);
+
+// Rumble, 0..255 per motor (strong = left/low-frequency). Safe from any task; does not block.
+void pads_rumble(uint8_t slot, uint8_t strong, uint8_t weak);
+
+// Drop the link to a pad (Windows asked to turn it off).
+void pads_disconnect(uint8_t slot);
+
+// Scan statistics since boot: advertising devices heard (any kind) and the strongest RSSI, to check
+// the radio and antenna.
+void pads_scan_stats(uint32_t *devices, int8_t *best_rssi);
+
+// Delete all bonds and drop every link.
+void pads_forget_all(void);

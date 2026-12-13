@@ -85,6 +85,8 @@ bool debug_if_vendor_request(uint8_t rhport, uint8_t stage, tusb_control_request
     case DEBUG_REQ_REBOOT_DOWNLOAD:
     case DEBUG_REQ_PATTERN:
     case DEBUG_REQ_CONNECT:
+    case DEBUG_REQ_PAIRING:
+    case DEBUG_REQ_FORGET_ALL:
         if (request->bmRequestType_bit.direction != TUSB_DIR_OUT) {
             return false;
         }

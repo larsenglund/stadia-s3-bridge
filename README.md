@@ -39,6 +39,8 @@ $b = @('run','--quiet','--python','3.11','--with','pyusb','--with','libusb-packa
 uv @b log --follow           # firmware log (ESP_LOG ring buffer over the debug interface)
 uv @b connect 0xF            # receiver mode: show players 1-4 as connected (bitmask)
 uv @b pattern 0xF            # test pattern on players 1-4; 0 = idle
+uv @b pairing on|off          # accept new Stadia pads (on at boot) / only reconnect bonded ones
+uv @b forget-all             # delete all pad bonds
 uv @b reboot-download        # what the upload hook does
 python tools/xinput_test.py                     # XInput slots 0-3 as games see them: type, battery, input
 python tools/xinput_test.py --rumble 0 200 50   # rumble slot 0 for 1 s (left, right 0..255)
@@ -60,5 +62,6 @@ Bridge" debug interface (WinUSB). Windows caches the MS OS descriptor answer per
 - **M3** one XInput (Xbox 360) player ✅ — test pattern at ~250 Hz, rumble reaches the firmware
 - **M4** four XInput players ✅ — wireless-receiver mode (slots appear/disappear, battery, power-off),
   wired mode as fallback, logs and re-flash over a zero-endpoint debug interface
-- Next: **M5** — Bluetooth: pair one Stadia pad (needs the U.FL antenna attached, and you holding
-  Stadia + Y).
+- **M5** Bluetooth (in progress) — NimBLE central scans, pairs, bonds, subscribes and rumbles;
+  pad 1 → player 1 already wired. Scanning verified on the board; pairing a real pad is next
+  (needs the U.FL antenna attached, and you holding Stadia + Y).

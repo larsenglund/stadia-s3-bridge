@@ -1,8 +1,11 @@
 // stadia-s3-bridge — ESP-IDF entry point.
 //
-// M4: four XInput (Xbox 360) players and a zero-endpoint debug interface (logs, reboot-to-download,
-// test-pattern switch; see debug_if.h and tools/bridge.py). The players stay idle (neutral) until the
-// host turns the test pattern on for them, so a plugged-in bridge doesn't disturb games.
+// Stadia controllers over Bluetooth LE (pads.c) -> four XInput players over USB (xinput.c), plus a
+// zero-endpoint USB debug interface (debug_if.c, tools/bridge.py) for logs, re-flashing and tests.
+//
+// Pad slot i drives XInput player i. A player is "connected" (receiver mode: visible in Windows) while
+// its pad is connected, or while the debug interface says so (`bridge.py connect`), in which case the
+// test pattern (`bridge.py pattern`) or neutral input is sent.
 
 #include <inttypes.h>
 #include <math.h>
@@ -15,6 +18,9 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs_flash.h"
+#include "pads.h"
+#include "stadia.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
 #include "usb_desc.h"
@@ -25,54 +31,107 @@ static const char *TAG = "bridge";
 #define LED_GPIO GPIO_NUM_21   // XIAO ESP32S3 user LED, active low
 
 #define NOTIFY_REBOOT_DOWNLOAD (1u << 0)
+#define NOTIFY_FORGET_ALL (1u << 1)
+
+_Static_assert(PADS_MAX == XINPUT_MAX_PLAYERS, "one pad slot per player");
 
 static TaskHandle_t s_main_task;
 static volatile uint8_t s_pattern_mask;
-static volatile uint8_t s_connected_mask;   // receiver mode: players shown as connected
-static uint8_t s_rumbling_mask;
+static volatile uint8_t s_debug_connected_mask;
+static volatile uint8_t s_pad_connected_mask;
+static volatile uint8_t s_power_off_mask;   // players Windows asked to turn off (handled in the main loop)
 
-// TinyUSB task: record the command, defer real work to the main task.
+// Latest state per pad, written by the BLE host task, read by the main loop.
+static portMUX_TYPE s_pad_lock = portMUX_INITIALIZER_UNLOCKED;
+static xinput_gamepad_t s_pad_state[PADS_MAX];
+
+// Rumble per player as Windows last set it (TinyUSB task), forwarded to the pad by the main loop.
+static volatile uint8_t s_rumble[XINPUT_MAX_PLAYERS][2];
+
+// --- Debug interface (TinyUSB task): record, defer real work -----------------------------------------
+
 static void on_debug_cmd(uint8_t request, uint16_t value)
 {
+    const uint8_t mask = value & ((1u << XINPUT_MAX_PLAYERS) - 1);
     switch (request) {
     case DEBUG_REQ_REBOOT_DOWNLOAD:
         xTaskNotify(s_main_task, NOTIFY_REBOOT_DOWNLOAD, eSetBits);
         break;
     case DEBUG_REQ_PATTERN:
-        s_pattern_mask = value & ((1u << XINPUT_MAX_PLAYERS) - 1);
-        ESP_LOGI(TAG, "test pattern mask 0x%x", s_pattern_mask);
+        s_pattern_mask = mask;
+        ESP_LOGI(TAG, "test pattern mask 0x%x", mask);
         break;
     case DEBUG_REQ_CONNECT:
-        s_connected_mask = value & ((1u << XINPUT_MAX_PLAYERS) - 1);
-        ESP_LOGI(TAG, "connected mask 0x%x", s_connected_mask);
+        s_debug_connected_mask = mask;
+        ESP_LOGI(TAG, "debug connected mask 0x%x", mask);
+        break;
+    case DEBUG_REQ_PAIRING:
+        pads_set_pairing(value != 0);
+        break;
+    case DEBUG_REQ_FORGET_ALL:
+        xTaskNotify(s_main_task, NOTIFY_FORGET_ALL, eSetBits);
         break;
     default:
-        ESP_LOGI(TAG, "debug command 0x%02x (0x%04x) not handled in this mode", request, value);
+        ESP_LOGI(TAG, "debug command 0x%02x (0x%04x) not handled", request, value);
         break;
     }
 }
+
+// --- XInput callbacks (TinyUSB task) ----------------------------------------------------------------
 
 static void on_rumble(uint8_t player, uint8_t left, uint8_t right)
 {
     ESP_LOGI(TAG, "player %u rumble: left %u right %u", player + 1, left, right);
-    if (left || right) {
-        s_rumbling_mask |= 1u << player;
-    } else {
-        s_rumbling_mask &= ~(1u << player);
-    }
-    gpio_set_level(LED_GPIO, s_rumbling_mask ? 0 : 1);
+    s_rumble[player][0] = left;
+    s_rumble[player][1] = right;
 }
 
 static void on_led(uint8_t player, uint8_t pattern)
 {
-    ESP_LOGI(TAG, "player %u LED pattern %u", player + 1, pattern);
+    ESP_LOGD(TAG, "player %u LED pattern %u", player + 1, pattern);
 }
 
 static void on_power_off(uint8_t player)
 {
-    ESP_LOGI(TAG, "player %u: host asks to power the pad off", player + 1);
-    s_connected_mask &= ~(1u << player);
+    ESP_LOGI(TAG, "player %u: Windows asks to turn the pad off", player + 1);
+    s_debug_connected_mask &= ~(1u << player);
+    s_power_off_mask |= 1u << player;
 }
+
+// --- Pad callbacks (BLE tasks) -----------------------------------------------------------------------
+
+static void on_pad_connected(uint8_t slot, bool connected)
+{
+    ESP_LOGI(TAG, "pad %u %s", slot + 1, connected ? "connected" : "disconnected");
+    portENTER_CRITICAL(&s_pad_lock);
+    memset(&s_pad_state[slot], 0, sizeof(s_pad_state[slot]));
+    portEXIT_CRITICAL(&s_pad_lock);
+    if (connected) {
+        s_pad_connected_mask |= 1u << slot;
+    } else {
+        s_pad_connected_mask &= ~(1u << slot);
+    }
+    s_rumble[slot][0] = s_rumble[slot][1] = 0;
+}
+
+static void on_pad_input(uint8_t slot, const uint8_t *report, uint16_t len)
+{
+    static uint32_t logged[PADS_MAX];
+    if (logged[slot] < 5) {   // the first few raw reports, to check the layout against docs/stadia-hid.md
+        logged[slot]++;
+        ESP_LOGI(TAG, "pad %u raw input (%u bytes):", slot + 1, len);
+        ESP_LOG_BUFFER_HEX(TAG, report, len);
+    }
+    xinput_gamepad_t pad;
+    if (!stadia_to_xinput(report, len, false, &pad)) {
+        return;
+    }
+    portENTER_CRITICAL(&s_pad_lock);
+    s_pad_state[slot] = pad;
+    portEXIT_CRITICAL(&s_pad_lock);
+}
+
+// --- Startup -----------------------------------------------------------------------------------------
 
 static const char *reset_reason_name(esp_reset_reason_t r)
 {
@@ -100,6 +159,16 @@ static void usb_start(void)
     ESP_ERROR_CHECK(tinyusb_driver_install(&usb_cfg));
 }
 
+static void nvs_start(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+}
+
 // Test pattern, phase-shifted per player: left stick circles once per 2 s, right stick the other way,
 // triggers ramp, the d-pad steps round, and each player blinks its own face button (A, B, X, Y).
 static void test_pattern(uint8_t player, uint32_t ms, xinput_gamepad_t *pad)
@@ -123,10 +192,14 @@ void app_main(void)
     s_main_task = xTaskGetCurrentTaskHandle();
     gpio_set_direction(LED_GPIO, GPIO_MODE_OUTPUT);
     gpio_set_level(LED_GPIO, 1);
+    nvs_start();
     usb_start();
 
-    ESP_LOGI(TAG, "stadia-s3-bridge M4 (%d XInput players, %s mode), reset reason: %s", XINPUT_MAX_PLAYERS,
+    ESP_LOGI(TAG, "stadia-s3-bridge (%d XInput players, %s mode), reset reason: %s", XINPUT_MAX_PLAYERS,
              BRIDGE_RECEIVER_MODE ? "receiver" : "wired", reset_reason_name(esp_reset_reason()));
+
+    const pads_callbacks_t pcb = {.connected = on_pad_connected, .input = on_pad_input};
+    pads_init(&pcb);
 
     xinput_gamepad_t last[XINPUT_MAX_PLAYERS];
     bool have_last[XINPUT_MAX_PLAYERS] = {0};
@@ -135,22 +208,40 @@ void app_main(void)
 
     for (;;) {
         uint32_t bits = 0;
-        xTaskNotifyWait(0, UINT32_MAX, &bits, pdMS_TO_TICKS(4));
+        xTaskNotifyWait(0, UINT32_MAX, &bits, pdMS_TO_TICKS(2));
         if (bits & NOTIFY_REBOOT_DOWNLOAD) {
             ESP_LOGI(TAG, "rebooting into download mode");
             vTaskDelay(pdMS_TO_TICKS(50));   // let the control transfer's status stage finish
             download_mode_reboot();
         }
+        if (bits & NOTIFY_FORGET_ALL) {
+            pads_forget_all();
+        }
+
+        const uint8_t power_off = s_power_off_mask;
+        if (power_off) {
+            s_power_off_mask &= ~power_off;
+            for (uint8_t p = 0; p < PADS_MAX; p++) {
+                if (power_off & (1u << p)) {
+                    pads_disconnect(p);
+                }
+            }
+        }
 
         const uint32_t ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        const uint8_t pads = s_pad_connected_mask;
         for (uint8_t p = 0; p < XINPUT_MAX_PLAYERS; p++) {
-            const bool connected = s_connected_mask & (1u << p);
+            const bool connected = ((pads | s_debug_connected_mask) >> p) & 1;
             if (BRIDGE_RECEIVER_MODE && !connected) {
                 have_last[p] = false;   // send the full state again when the pad comes back
             }
             xinput_set_connected(p, connected);
+            if (pads & (1u << p)) {
+                pads_rumble(p, s_rumble[p][0], s_rumble[p][1]);
+            }
         }
         xinput_poll();
+
         for (uint8_t p = 0; p < XINPUT_MAX_PLAYERS; p++) {
             if (!xinput_ready(p)) {
                 have_last[p] = false;
@@ -158,7 +249,11 @@ void app_main(void)
             }
             xinput_gamepad_t pad;
             memset(&pad, 0, sizeof(pad));
-            if (s_pattern_mask & (1u << p)) {
+            if (pads & (1u << p)) {
+                portENTER_CRITICAL(&s_pad_lock);
+                pad = s_pad_state[p];
+                portEXIT_CRITICAL(&s_pad_lock);
+            } else if (s_pattern_mask & (1u << p)) {
                 test_pattern(p, ms, &pad);
             }
             if (have_last[p] && memcmp(&pad, &last[p], sizeof(pad)) == 0) {
@@ -171,11 +266,16 @@ void app_main(void)
             }
         }
 
-        if (ms - last_log_ms >= 10000) {
+        gpio_set_level(LED_GPIO, pads ? 0 : 1);   // LED on while any pad is connected
+
+        if (ms - last_log_ms >= 15000) {
             last_log_ms = ms;
-            ESP_LOGI(TAG, "players ready %d%d%d%d, reports sent %" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32,
-                     xinput_ready(0), xinput_ready(1), xinput_ready(2), xinput_ready(3), sent[0], sent[1], sent[2],
-                     sent[3]);
+            uint32_t heard;
+            int8_t rssi;
+            pads_scan_stats(&heard, &rssi);
+            ESP_LOGI(TAG, "pads 0x%x, reports sent %" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32
+                     ", BLE devices heard %" PRIu32 " (best RSSI %d dBm)", pads, sent[0], sent[1], sent[2], sent[3],
+                     heard, rssi);
         }
     }
 }

@@ -21,8 +21,8 @@ PATH is the wrong Python — always use the penv copy:
 ```powershell
 $pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
 & $pio run                                              # build
-& $pio run --target upload --upload-port COM5           # flash: COM5 = the firmware's "Bridge log" port
-& $pio device monitor --port COM5                       # log
+& $pio run --target upload --upload-port COM7           # flash: COM7 = the firmware's "Bridge log" port
+& $pio device monitor --port COM7                       # log
 ```
 
 Flashing needs no buttons. PlatformIO opens the firmware's CDC port at 1200 baud; the firmware hands the
@@ -37,12 +37,19 @@ Host-side tools:
 
 ```powershell
 uv run --python 3.11 --with hidapi tools/hid_dump.py                          # Stadia pad (18D1:9400)
-uv run --python 3.11 --with hidapi tools/hid_dump.py --vid 303a --pid 4001    # the bridge
+python tools/xinput_test.py                     # XInput slots 0-3 as games see them (state changes, 5 s)
+python tools/xinput_test.py --rumble 0 200 50   # rumble slot 0 for 1 s (left, right 0..255)
 ```
+
+The bridge is USB 303A:81F0: one "Xbox 360 Controller for Windows" per player (Windows' own driver,
+bound through an MS OS 2.0 compatible ID) plus the "Bridge log" serial port. Windows caches the MS OS
+descriptor answer per VID/PID/bcdDevice, so `src/usb_desc.c` bumps `BRIDGE_BCD_DEVICE` when the
+interface layout changes.
 
 ## Status
 
 - **M0** toolchain ✅
 - **M1** USB-OTG smoke test on the board (Arduino) ✅ — commit 85a21a5
 - **M2** ESP-IDF skeleton ✅ — esp_tinyusb CDC log port, button-free re-flash from our own firmware
-- Next: **M3** — one XInput (Xbox 360) player with a test pattern and rumble.
+- **M3** one XInput (Xbox 360) player ✅ — test pattern at ~250 Hz, rumble reaches the firmware
+- Next: **M4** — four players (try the wireless-receiver mode `XUSB20`, fall back to wired ×4).

@@ -28,6 +28,7 @@ top of that firmware work). The bridge gets the goal without touching the contro
 | `bluepad32-arduino` is only for Arduino NINA co-processor boards, not ESP32 | its README |
 | ESP-IDF 5.5.1 (what pioarduino 55.03.35 ships) has a NimBLE HID host (`esp_hid/src/nimble_hidh.c`) | esp-idf repo at tag v5.5.1 |
 | Windows binds its built-in XInput driver (xusb22) to compatible IDs `USB\MS_COMP_XUSB10` (wired) and `USB\MS_COMP_XUSB20` (wireless receiver), not only to Microsoft's VID/PID | C:\Windows\INF\xusb22.inf |
+| An **MS OS 2.0** compatible ID (BOS platform capability, `bcdUSB` 0x0210) is enough: our 303A:81F0 interface comes up as "Xbox 360 Controller for Windows" (class XnaComposite) with no driver install, XInput slot 0, rumble round-trips. MS OS 1.0 (string 0xEE) isn't possible anyway: esp_tinyusb serves only string indices 0–7 | M3 on the board, `tools/xinput_test.py` |
 | Stadia input report 3 and rumble output report 5 layout | real controller over USB, see [docs/stadia-hid.md](docs/stadia-hid.md) |
 | pioarduino 55.03.35 + PlatformIO Core 6.1.18 build for this board | M0 build |
 | (M1, Arduino) The board def for `esp32-s3-devkitc-1` forced `ARDUINO_USB_MODE=1`, conflicting with our `=0` | board JSON; fixed in M1's platformio.ini (history only now) |
@@ -60,7 +61,8 @@ output reports). Permissive licence. Fallback if it misbehaves with the Stadia: 
 ### Decision 3: USB identity = XInput (Xbox 360), one interface per player
 
 - Works in Steam and in every Windows game, with rumble, using Windows' own driver.
-- Our own VID/PID; each player interface carries an MS OS 1.0 compatible ID so xusb22 binds to it.
+- Our own VID/PID; each player interface gets an MS OS 2.0 function subset with a compatible ID so
+  xusb22 binds to it (the first plan said MS OS 1.0; 2.0 is what works with esp_tinyusb, see facts).
 - Preferred: **wireless-receiver mode (`XUSB20`)**. The receiver protocol has per-slot
   connect/disconnect messages and battery level, so a pad that is off simply isn't there.
 - Fallback: **wired mode (`XUSB10`)** ×4. All four controllers always exist in Windows; absent
@@ -87,8 +89,8 @@ one interrupt OUT, and a CDC serial port needs two more IN. So:
 - **Antenna:** Bluetooth goes through the U.FL connector. The small external antenna that ships with
   the board must be attached; without it range is a few centimetres.
 - **BOOT button (GPIO0)**: pairing UX (e.g. long press = forget all pads). **User LED (GPIO21)**: status.
-- USB serial-number string is still the esp_tinyusb default `123456`; derive it from the MAC before
-  the XInput work, since Windows keys devices (and its MS OS descriptor cache) on it.
+- USB serial-number string is the chip's MAC (done in M3), so Windows keeps the same device instance
+  and COM port across re-flashes.
 
 ### Developer loop without buttons
 
@@ -110,9 +112,11 @@ certain part and can be tested without anyone pressing buttons.
 - [x] **M2 — ESP-IDF skeleton.** `framework = espidf`, esp_tinyusb 2.4.0, CDC log, reboot-to-download hook
   (`src/download_mode.c`). *Done when:* logs over CDC and a re-flash needs no buttons. ✅ Verified:
   heartbeat log on the CDC port, `pio run -t upload --upload-port <CDC>` re-flashes without buttons.
-- [ ] **M3 — One XInput player.** Custom TinyUSB XInput class driver, wired protocol, MS OS compat ID,
+- [x] **M3 — One XInput player.** Custom TinyUSB XInput class driver, wired protocol, MS OS compat ID,
   test pattern. *Done when:* Windows lists an Xbox 360 controller, `xinput_test.py` reads the pattern
-  and the firmware logs the rumble values the script sends.
+  and the firmware logs the rumble values the script sends. ✅ Verified: "Xbox 360 Controller for
+  Windows", XInput slot 0 reads the pattern at ~250 reports/s, rumble 200/50 and 0/0 arrive in the
+  log, and the button-free re-flash still works with the composite device.
 - [ ] **M4 — Four XInput players.** Try receiver mode (`XUSB20`, per-slot connect/disconnect, battery),
   fall back to wired ×4. Measure the endpoint limit. *Done when:* four slots appear/disappear on command
   and each takes rumble.

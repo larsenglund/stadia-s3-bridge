@@ -161,6 +161,65 @@ certain part and can be tested without anyone pressing buttons.
   PC fully off with USB power on, interval tuning, latency, a game in Steam with four players.
 - [ ] **M8 — Polish.** Pairing UX (accept new pads; long-press BOOT = forget all), status LED,
   battery level, README, enclosure if wanted.
+  Done so far: battery level from the pad's Battery Service, BOOT held 5 s forgets all pads, LED on
+  while a pad is connected, README "Using it".
+- [ ] **M9 — Web control page (WebUSB).** Proposed 2026-12-14, waiting for Lars's review. See the
+  M9 section below.
+
+## M9 — Web control page
+
+**Why a web page.** Lars will use the bridge on another PC and wants per-pad status and setup without
+installing anything. A tray app was considered. Storing the app on the bridge would need a USB-drive
+mode, but the four players use all the S3's USB endpoints, so that would need a setup mode entered at
+plug-in. Lars chose a web page instead.
+
+**Nothing to install on a new PC.** Plugging the bridge in should be the whole setup:
+- the Xbox 360 driver (xusb22) and WinUSB load from the bridge's own MS OS 2.0 descriptors;
+- remote wakeup comes from the descriptors too (`SystemWakeEnabled`);
+- pad bonds and player numbers live in the bridge.
+
+The page is for status and management, not installation.
+
+**Browsers.** WebUSB and Web Serial work in Chromium browsers: Edge (79+), Chrome, Opera. They don't
+work in Firefox or Safari. The debug interface already uses WinUSB with a vendor class (0xFF), which
+WebUSB can open. Only one program can hold it at a time, so `tools/bridge.py` and the page can't be
+connected at once. WebUSB needs a secure context, so the page is served over HTTPS (or opened from
+localhost).
+
+**Firmware (debug interface, new requests):**
+- `0x16 STATUS` (IN): one versioned binary struct with:
+  - firmware version, PC state (active / suspended / absent), pairing on/off, remote wakeup allowed;
+  - per slot: state (free / connecting / ready / turned off), address, name, battery %, RSSI
+    (`ble_gap_conn_rssi`), connection interval, ms since last input, owner set.
+- `0x17 RUMBLE_TEST` (OUT, wValue = slot): short buzz to find which pad is which.
+- `0x18 FORGET_PAD` (OUT, wValue = slot): delete one pad's bond and player number.
+- Existing requests are reused: LOG_READ, PAIRING, FORGET_ALL, REBOOT_DOWNLOAD.
+- The pad's name is kept from its advertisement; the name shown can be the 4 hex digits of its
+  address, e.g. `ea75`.
+
+**Page (`web/index.html`, plain HTML + JS, no build step):**
+- **Connect button:** `navigator.usb.requestDevice` filtered on 303A:81F0. After the first grant,
+  `getDevices()` reconnects without asking again.
+- **Four pad cards**, refreshed about 4 times a second: player, pad id, connected / asleep, battery bar,
+  signal, last input. Buttons: rumble test and forget.
+- **Bridge panel:** PC state, pairing on/off, forget all, live log.
+- **Firmware update:** reboot the bridge into download mode (WebUSB), then flash with esptool-js
+  (Apache-2.0) over Web Serial on the ROM port 303A:1001. The browser asks once to pick that port. The
+  firmware `.bin` files are hosted next to the page.
+- **Charging status** is not available: the pad's Battery Service has only a level. The page shows
+  the level, and maybe a "rising" hint if that proves reliable.
+- **Limits:** no notifications while the page is closed (e.g. low battery). The page can be installed
+  as an app (PWA) in Edge to get a window and a taskbar icon, but it still only runs while open.
+
+**Hosting (Lars decides):**
+1. GitHub Pages: needs the repo public (licence check first) or a paid plan for private Pages.
+2. Self-hosting on Lars's own web server.
+3. No hosting: open from a local file or `localhost`. Works for testing, but not plug-and-play on
+   another PC.
+
+**Done when:** on this PC, in Edge, the page shows all four pads live with battery levels, rumble test
+and forget work, and a firmware update from the page succeeds. Then the bridge is plugged into the
+other PC, and the pads and the page work there without installing anything.
 
 ## Risks and open questions
 

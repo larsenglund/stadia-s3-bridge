@@ -27,7 +27,7 @@ static const char *TAG = "usb_desc";
 #define BRIDGE_PID 0x81F0
 // 0x0100: M3 (1 player + CDC). 0x0200: 4 wired players + debug. 0x0300: 4 receiver players + debug.
 #if BRIDGE_RECEIVER_MODE
-#define BRIDGE_BCD_DEVICE 0x0300
+#define BRIDGE_BCD_DEVICE 0x0301   // 0x0301: SystemWakeEnabled added
 #define XINPUT_COMPAT_ID "XUSB20"
 #else
 #define BRIDGE_BCD_DEVICE 0x0200
@@ -91,7 +91,7 @@ static const tusb_desc_device_t s_device = {
 #define CONFIG_TOTAL_LEN (TUD_CONFIG_DESC_LEN + XINPUT_MAX_PLAYERS * XINPUT_DESC_LEN + DEBUG_DESC_LEN)
 
 static const uint8_t s_config[] = {
-    TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CONFIG_TOTAL_LEN, 0x00, 500),
+    TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CONFIG_TOTAL_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 500),
     PLAYER(0), PLAYER(1), PLAYER(2), PLAYER(3),
     9, TUSB_DESC_INTERFACE, ITF_DEBUG, 0, 0, TUSB_CLASS_VENDOR_SPECIFIC, 0x00, 0x00, 0,
 };
@@ -179,6 +179,18 @@ static void build_ms_os_20(void)
     put16((uint16_t)((strlen(DEBUG_ITF_GUID) + 2) * 2));
     put_utf16z(DEBUG_ITF_GUID);
     put16(0);   // second terminator ends the multi-string
+    set16(prop, (uint16_t)(s_p - prop));
+    // SystemWakeEnabled (REG_DWORD 1): WinUSB arms remote wakeup for this function, which is what lets
+    // the composite device wake the PC (xusb22 never arms it). Windows shows "Allow this device to wake
+    // the computer" on the "Stadia S3 Bridge" device.
+    prop = s_p;
+    put16(0);
+    put16(MS_OS_20_FEATURE_REG_PROPERTY);
+    put16(4);   // REG_DWORD_LITTLE_ENDIAN
+    put16((uint16_t)((strlen("SystemWakeEnabled") + 1) * 2));
+    put_utf16z("SystemWakeEnabled");
+    put16(4);
+    put32(1);
     set16(prop, (uint16_t)(s_p - prop));
     end_function(f);
 

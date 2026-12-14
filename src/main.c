@@ -32,6 +32,12 @@ static const char *TAG = "bridge";
 
 #define NOTIFY_REBOOT_DOWNLOAD (1u << 0)
 #define NOTIFY_FORGET_ALL (1u << 1)
+#define NOTIFY_WAKE_HOST (1u << 2)
+
+// How long USB must stay suspended / unconfigured before the pads are let go. Short enough that pads
+// don't run down overnight, long enough to ride out a USB reset or a quick suspend.
+#define HOST_SUSPENDED_MS 5000
+#define HOST_ABSENT_MS 10000
 
 _Static_assert(PADS_MAX == XINPUT_MAX_PLAYERS, "one pad slot per player");
 
@@ -100,9 +106,23 @@ static void on_power_off(uint8_t player)
 
 // --- Pad callbacks (BLE tasks) -----------------------------------------------------------------------
 
+// TinyUSB task. esp_tinyusb leaves these to the application unless its own callbacks are enabled.
+void tud_suspend_cb(bool remote_wakeup_en)
+{
+    ESP_LOGI(TAG, "USB suspended (remote wakeup %s by the PC)", remote_wakeup_en ? "allowed" : "not allowed");
+}
+
+void tud_resume_cb(void)
+{
+    ESP_LOGI(TAG, "USB resumed");
+}
+
 static void on_pad_connected(uint8_t slot, bool connected)
 {
     ESP_LOGI(TAG, "pad %u %s", slot + 1, connected ? "connected" : "disconnected");
+    if (connected && tud_suspended()) {
+        xTaskNotify(s_main_task, NOTIFY_WAKE_HOST, eSetBits);   // a pad woke up: wake the PC too
+    }
     portENTER_CRITICAL(&s_pad_lock);
     memset(&s_pad_state[slot], 0, sizeof(s_pad_state[slot]));
     portEXIT_CRITICAL(&s_pad_lock);
@@ -205,6 +225,8 @@ void app_main(void)
     bool have_last[XINPUT_MAX_PLAYERS] = {0};
     uint32_t sent[XINPUT_MAX_PLAYERS] = {0};
     uint32_t last_log_ms = 0;
+    pads_host_t host_raw = PADS_HOST_ACTIVE;
+    uint32_t host_since_ms = 0;
 
     for (;;) {
         uint32_t bits = 0;
@@ -216,6 +238,16 @@ void app_main(void)
         }
         if (bits & NOTIFY_FORGET_ALL) {
             pads_forget_all();
+        }
+        if (bits & NOTIFY_WAKE_HOST) {
+            const esp_err_t err = tinyusb_remote_wakeup();
+            ESP_LOGI(TAG, "waking the PC: %s", esp_err_to_name(err));
+            if (err != ESP_OK) {
+                // The PC can't be woken from here: let the pads sleep again rather than hold them all night.
+                for (uint8_t p = 0; p < PADS_MAX; p++) {
+                    pads_power_off(p);
+                }
+            }
         }
 
         const uint8_t power_off = s_power_off_mask;
@@ -229,6 +261,19 @@ void app_main(void)
         }
 
         const uint32_t ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+
+        // PC state from USB, debounced.
+        const pads_host_t raw = !tud_mounted() ? PADS_HOST_ABSENT
+                                : tud_suspended() ? PADS_HOST_SUSPENDED
+                                                  : PADS_HOST_ACTIVE;
+        if (raw != host_raw) {
+            host_raw = raw;
+            host_since_ms = ms;
+        }
+        if (raw == PADS_HOST_ACTIVE || ms - host_since_ms >= (raw == PADS_HOST_SUSPENDED ? HOST_SUSPENDED_MS
+                                                                                          : HOST_ABSENT_MS)) {
+            pads_set_host(raw);
+        }
         const uint8_t pads = s_pad_connected_mask;
         for (uint8_t p = 0; p < XINPUT_MAX_PLAYERS; p++) {
             const bool connected = ((pads | s_debug_connected_mask) >> p) & 1;

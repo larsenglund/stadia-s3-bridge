@@ -33,6 +33,14 @@ void pads_disconnect(uint8_t slot);
 // advertising; once it has gone quiet (asleep) and advertises again, it is welcome back.
 void pads_power_off(uint8_t slot);
 
+// What the PC is doing, as seen on USB.
+typedef enum {
+    PADS_HOST_ACTIVE,      // configured and awake: pads connect normally
+    PADS_HOST_SUSPENDED,   // asleep: pads are let go; a pad that wakes up later reconnects (to wake the PC)
+    PADS_HOST_ABSENT,      // off, unplugged or charger only: pads are let go and not taken back
+} pads_host_t;
+void pads_set_host(pads_host_t host);
+
 // Housekeeping; call about once a second or more often from any task.
 void pads_poll(void);
 

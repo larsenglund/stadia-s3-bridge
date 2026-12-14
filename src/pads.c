@@ -73,6 +73,7 @@ typedef struct {
     uint32_t since_ms, last_seen_ms;
 } block_t;
 static block_t s_block[PADS_MAX];
+static volatile pads_host_t s_host = PADS_HOST_ACTIVE;
 
 static uint32_t now_ms(void)
 {
@@ -297,7 +298,9 @@ static void handle_adv(const struct ble_gap_disc_desc *d)
                  d->rssi, e->name, e->connectable, e->hid, e->gamepad, bonded);
     }
 
-    if (!e->connectable || !(bonded || (s_pairing && stadia)) || already_connected(&d->addr) || s_connecting) {
+    const bool pairing = s_pairing && s_host == PADS_HOST_ACTIVE;
+    if (!e->connectable || !(bonded || (pairing && stadia)) || already_connected(&d->addr) || s_connecting ||
+        s_host == PADS_HOST_ABSENT) {
         return;
     }
     const int slot = pick_slot(&d->addr);
@@ -324,7 +327,7 @@ static void handle_adv(const struct ble_gap_disc_desc *d)
 
 static void scan_start(void)
 {
-    if (!s_synced || s_connecting || ble_gap_disc_active() || free_slot() < 0) {
+    if (!s_synced || s_connecting || ble_gap_disc_active() || free_slot() < 0 || s_host == PADS_HOST_ABSENT) {
         return;
     }
     struct ble_gap_disc_params params = {
@@ -776,6 +779,41 @@ void pads_power_off(uint8_t slot)
     pads_disconnect(slot);
 }
 
+void pads_set_host(pads_host_t host)
+{
+    if (host == s_host) {
+        return;
+    }
+    static const char *const names[] = {"active", "suspended (asleep)", "absent"};
+    ESP_LOGI(TAG, "PC is %s", names[host]);
+    s_host = host;
+    switch (host) {
+    case PADS_HOST_ACTIVE:
+        // Pads still advertising from before (short sleep) may come straight back.
+        for (int i = 0; i < PADS_MAX; i++) {
+            s_block[i].active = false;
+        }
+        scan_start();
+        break;
+    case PADS_HOST_SUSPENDED:
+        // Let the pads sleep; ignore them while they keep advertising, so the next advert after they
+        // went quiet means someone pressed a button (that reconnect then wakes the PC).
+        for (uint8_t i = 0; i < PADS_MAX; i++) {
+            pads_power_off(i);
+        }
+        break;
+    case PADS_HOST_ABSENT:
+        ble_gap_disc_cancel();
+        if (s_connecting) {
+            ble_gap_conn_cancel();
+        }
+        for (uint8_t i = 0; i < PADS_MAX; i++) {
+            pads_disconnect(i);
+        }
+        break;
+    }
+}
+
 void pads_poll(void)
 {
     const uint32_t t = now_ms();
@@ -783,7 +821,7 @@ void pads_poll(void)
     static uint32_t last_check_ms;
     if (t - last_check_ms >= 2000) {
         last_check_ms = t;
-        if (s_synced && !s_connecting && !ble_gap_disc_active() && free_slot() >= 0) {
+        if (s_synced && !s_connecting && !ble_gap_disc_active() && free_slot() >= 0 && s_host != PADS_HOST_ABSENT) {
             ESP_LOGW(TAG, "scan had stopped; restarting it");
             scan_start();
         }

@@ -363,6 +363,11 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_DISC_COMPLETE:
+        // The scan can end by itself (seen after a pad connected), not only when we cancel it.
+        ESP_LOGI(TAG, "scan ended, reason %d", event->disc_complete.reason);
+        if (!s_connecting) {
+            scan_start();
+        }
         return 0;
 
     case BLE_GAP_EVENT_CONNECT:
@@ -774,6 +779,15 @@ void pads_power_off(uint8_t slot)
 void pads_poll(void)
 {
     const uint32_t t = now_ms();
+    // Watchdog: keep scanning whenever a slot is free and no connection is being set up.
+    static uint32_t last_check_ms;
+    if (t - last_check_ms >= 2000) {
+        last_check_ms = t;
+        if (s_synced && !s_connecting && !ble_gap_disc_active() && free_slot() >= 0) {
+            ESP_LOGW(TAG, "scan had stopped; restarting it");
+            scan_start();
+        }
+    }
     for (int i = 0; i < PADS_MAX; i++) {
         block_t *b = &s_block[i];
         if (b->active && !b->quiet_logged && t - b->last_seen_ms > QUIET_MS) {

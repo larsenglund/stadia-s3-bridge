@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -108,6 +109,90 @@ static int free_slot(void)
         }
     }
     return -1;
+}
+
+// Fixed player per pad: slot i's owner address is kept in NVS ("pads"/"slot<i>"), so a pad keeps its
+// player number whatever order the pads wake up in.
+static ble_addr_t s_owner[PADS_MAX];
+static bool s_owner_set[PADS_MAX];
+
+static void owners_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("pads", NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    for (int i = 0; i < PADS_MAX; i++) {
+        char key[8];
+        snprintf(key, sizeof(key), "slot%d", i);
+        size_t len = sizeof(ble_addr_t);
+        s_owner_set[i] = nvs_get_blob(h, key, &s_owner[i], &len) == ESP_OK && len == sizeof(ble_addr_t);
+        if (s_owner_set[i]) {
+            char a[24];
+            snprintf(a, sizeof(a), "%02x:%02x:%02x:%02x:%02x:%02x", s_owner[i].val[5], s_owner[i].val[4],
+                     s_owner[i].val[3], s_owner[i].val[2], s_owner[i].val[1], s_owner[i].val[0]);
+            ESP_LOGI(TAG, "player %d belongs to pad %s", i + 1, a);
+        }
+    }
+    nvs_close(h);
+}
+
+static void owner_save(int slot, const ble_addr_t *addr)
+{
+    if (s_owner_set[slot] && ble_addr_cmp(&s_owner[slot], addr) == 0) {
+        return;
+    }
+    // A pad owns one slot only.
+    for (int i = 0; i < PADS_MAX; i++) {
+        if (i != slot && s_owner_set[i] && ble_addr_cmp(&s_owner[i], addr) == 0) {
+            s_owner_set[i] = false;
+        }
+    }
+    s_owner[slot] = *addr;
+    s_owner_set[slot] = true;
+    nvs_handle_t h;
+    if (nvs_open("pads", NVS_READWRITE, &h) == ESP_OK) {
+        for (int i = 0; i < PADS_MAX; i++) {
+            char key[8];
+            snprintf(key, sizeof(key), "slot%d", i);
+            if (s_owner_set[i]) {
+                nvs_set_blob(h, key, &s_owner[i], sizeof(ble_addr_t));
+            } else {
+                nvs_erase_key(h, key);
+            }
+        }
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "slot %d now belongs to this pad", slot);
+}
+
+static void owners_clear(void)
+{
+    memset(s_owner_set, 0, sizeof(s_owner_set));
+    nvs_handle_t h;
+    if (nvs_open("pads", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_all(h);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+// The pad's own slot if it has one and it's free; otherwise a free slot nobody owns; otherwise any free
+// slot (taking over a slot whose pad has been forgotten or is away). -1 if all are busy.
+static int pick_slot(const ble_addr_t *addr)
+{
+    for (int i = 0; i < PADS_MAX; i++) {
+        if (s_owner_set[i] && ble_addr_cmp(&s_owner[i], addr) == 0) {
+            return s_pads[i].state == PAD_FREE ? i : -1;
+        }
+    }
+    for (int i = 0; i < PADS_MAX; i++) {
+        if (s_pads[i].state == PAD_FREE && !s_owner_set[i]) {
+            return i;
+        }
+    }
+    return free_slot();
 }
 
 static bool is_bonded(const ble_addr_t *addr)
@@ -215,7 +300,7 @@ static void handle_adv(const struct ble_gap_disc_desc *d)
     if (!e->connectable || !(bonded || (s_pairing && stadia)) || already_connected(&d->addr) || s_connecting) {
         return;
     }
-    const int slot = free_slot();
+    const int slot = pick_slot(&d->addr);
     if (slot < 0) {
         return;
     }
@@ -551,6 +636,7 @@ static void worker_task(void *arg)
         case EV_ENCRYPTED:
             if (setup_pad(ev.slot) == 0) {
                 p->state = PAD_READY;
+                owner_save(ev.slot, &p->addr);
                 ESP_LOGI(TAG, "slot %d: ready", ev.slot);
                 if (s_cb.connected) {
                     s_cb.connected(ev.slot, true);
@@ -621,6 +707,7 @@ void pads_init(const pads_callbacks_t *cb)
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_store_config_init();
+    owners_load();
     nimble_port_freertos_init(host_task);
 }
 
@@ -703,5 +790,6 @@ void pads_forget_all(void)
         pads_disconnect(i);
     }
     ble_store_clear();
+    owners_clear();
     ESP_LOGI(TAG, "all bonds deleted");
 }

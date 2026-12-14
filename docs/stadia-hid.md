@@ -71,3 +71,5 @@ Bluepad32 sends the same report over BLE (`STADIA_RUMBLE_REPORT_ID 0x05`, two `u
   about **97 s** (measured once) and then goes quiet (sleeps). A bonded pad reconnects in about 1–2 s
   with the stored keys; the bond survives a bridge reboot (NVS).
 - A bonded pad also asks for encryption itself, so the central sees two encryption-change events.
+- Waking a sleeping bonded pad with its Stadia button: it advertises again (without its name in the
+  advertisement), and the bridge reconnects it in about 1.7 s.

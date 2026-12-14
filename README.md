@@ -64,6 +64,8 @@ Bridge" debug interface (WinUSB). Windows caches the MS OS descriptor answer per
   wired mode as fallback, logs and re-flash over a zero-endpoint debug interface
 - **M5** Bluetooth ✅ — a real Stadia pad pairs and bonds, and drives XInput player 1 with all buttons,
   sticks and triggers; rumble from Windows reaches the pad
-- Next: **M6/M7** — play a game in Steam, reconnect after the pad turns off and on, then all four pads.
+- **M7** four pads (in progress) — all four paired, each with a fixed player number saved in the bridge;
+  waking a sleeping pad reconnects it in about 2 s; rumble reaches each player
+- Next: play a game in Steam with all four; idle behaviour, PC sleep, connection tuning
   The Stadia button is the Xbox Guide button, so it opens Xbox Game Bar or the Steam overlay, as on an
   Xbox pad (Windows Settings → Gaming → Xbox Game Bar can turn that off).

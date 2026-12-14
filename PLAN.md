@@ -145,11 +145,17 @@ certain part and can be tested without anyone pressing buttons.
   Fix needed on the way: the pad's name is in the scan response and the HID UUID isn't advertised at
   all, so adverts and scan responses are merged per address and the controller's duplicate filter is
   off (it dropped the scan response). Details in docs/stadia-hid.md.
-- [ ] **M6 — Bridge one pad.** Stadia → XInput slot, rumble back, neutral on disconnect.
+- [x] **M6 — Bridge one pad.** Stadia → XInput slot, rumble back, neutral on disconnect.
   *Done when:* a game in Steam plays and rumbles with one pad.
 - [ ] **M7 — Four pads and power behaviour.** Raise NimBLE connections to 4+, stable pad ↔ slot mapping,
   auto-reconnect of bonded pads, idle disconnect (pad powers itself down), PC sleep/off handling,
   connection-interval tuning, latency check with all four.
+  Progress: all four pads paired and connected at once (XInput shows four gamepads, rumble reaches
+  each player); fixed player per pad in NVS; bonded pads reconnect ~1–2 s after waking or after a
+  bridge reboot; the scan restarts when it ends by itself (it did, reason 29 = preempted, while a pad
+  was being set up). After losing the link a pad advertises ~97 s, then sleeps.
+  Still to do: whether pads sleep after idle time while connected, PC sleep/off, interval tuning,
+  latency, a game in Steam with four players.
 - [ ] **M8 — Polish.** Pairing UX (accept new pads; long-press BOOT = forget all), status LED,
   battery level, README, enclosure if wanted.
 

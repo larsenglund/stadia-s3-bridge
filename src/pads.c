@@ -432,7 +432,8 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         ESP_LOGI(TAG, "slot %d: connected (conn %u), starting encryption", arg_slot, event->connect.conn_handle);
         rc = ble_gap_security_initiate(event->connect.conn_handle);
         if (rc != 0) {
-            // BLE_HS_EALREADY: the pad started it first; its ENC_CHANGE still comes. The timeout catches the rest.
+            // Seen: 6 (BLE_HS_ENOMEM) when several pads connect at once. The pad usually starts encryption
+            // itself anyway; when nothing happens, the SECURING_TIMEOUT_MS check in pads_poll reconnects it.
             ESP_LOGW(TAG, "slot %d: starting encryption returned %d", arg_slot, rc);
         }
         scan_start();

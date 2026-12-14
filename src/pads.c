@@ -42,6 +42,7 @@ typedef enum { PAD_FREE = 0, PAD_CONNECTING, PAD_SECURING, PAD_SETUP, PAD_READY 
 
 // A pad that connects but never finishes encryption (seen once: no ENC_CHANGE at all, link kept up) or
 // setup would hold its slot forever. Past these limits the link is dropped and the pad reconnects.
+#define PAD_CONN_ITVL 6              // connection interval, units of 1.25 ms: 7.5 ms, BLE's shortest
 #define SECURING_TIMEOUT_MS 5000    // normally ~0.1-1.2 s
 #define SETUP_TIMEOUT_MS 30000      // normally up to ~16 s: pads are set up one at a time
 
@@ -354,7 +355,20 @@ static void handle_adv(const struct ble_gap_disc_desc *d)
     e->logged = false;   // log it again next time it's seen
     ESP_LOGI(TAG, "slot %d: connecting to %s '%s' (%s)", slot, addr_str(&d->addr, a), e->name,
              bonded ? "bonded" : "new");
-    int rc = ble_gap_connect(s_own_addr_type, &d->addr, 10000, NULL, gap_event, (void *)(intptr_t)slot);
+    // Ask for the pad's own preference (7.5 ms, no latency, 4 s timeout) from the start. With NULL, NimBLE
+    // connects at 30-50 ms and the link only gets faster if the pad asks for an update afterwards; on one
+    // boot none did, and the sticks lagged, stuttered and could stay off-centre after release.
+    static const struct ble_gap_conn_params conn_params = {
+        .scan_itvl = 0x0030,            // 30 ms
+        .scan_window = 0x0030,
+        .itvl_min = PAD_CONN_ITVL,
+        .itvl_max = PAD_CONN_ITVL,
+        .latency = 0,
+        .supervision_timeout = 400,     // 4 s (units of 10 ms)
+        .min_ce_len = 0,
+        .max_ce_len = 0,
+    };
+    int rc = ble_gap_connect(s_own_addr_type, &d->addr, 10000, &conn_params, gap_event, (void *)(intptr_t)slot);
     if (rc != 0) {
         ESP_LOGW(TAG, "ble_gap_connect failed: %d", rc);
         p->state = PAD_FREE;
@@ -428,6 +442,13 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         }
         s_pads[arg_slot].conn = event->connect.conn_handle;
         s_pads[arg_slot].state_since_ms = now_ms();
+        if (ble_gap_conn_find(event->connect.conn_handle, &desc) == 0) {
+            s_info[arg_slot].conn_itvl = desc.conn_itvl;
+            if (desc.conn_itvl != PAD_CONN_ITVL) {
+                ESP_LOGW(TAG, "slot %d: connected at %u.%02u ms, not 7.5 ms", arg_slot, desc.conn_itvl * 125 / 100,
+                         desc.conn_itvl * 125 % 100);
+            }
+        }
         s_pads[arg_slot].state = PAD_SECURING;
         ESP_LOGI(TAG, "slot %d: connected (conn %u), starting encryption", arg_slot, event->connect.conn_handle);
         rc = ble_gap_security_initiate(event->connect.conn_handle);

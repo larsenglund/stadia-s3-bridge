@@ -138,6 +138,17 @@ static void fill_status(bridge_status_t *st)
     st->slot_count = BRIDGE_STATUS_SLOTS;
     st->host = (uint8_t)s_host_state;
     st->flags = (pads_pairing() ? 0x01 : 0) | (s_remote_wakeup_allowed ? 0x02 : 0);
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: st->reset_reason = BRIDGE_RESET_POWER_ON; break;
+    case ESP_RST_SW: st->reset_reason = BRIDGE_RESET_SOFTWARE; break;
+    case ESP_RST_PANIC: st->reset_reason = BRIDGE_RESET_CRASH; break;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: st->reset_reason = BRIDGE_RESET_WATCHDOG; break;
+    case ESP_RST_BROWNOUT: st->reset_reason = BRIDGE_RESET_BROWNOUT; break;
+    case ESP_RST_USB: st->reset_reason = BRIDGE_RESET_USB; break;
+    default: st->reset_reason = BRIDGE_RESET_OTHER; break;
+    }
     st->uptime_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
     strlcpy(st->firmware, BRIDGE_VERSION, sizeof(st->firmware));   // git describe at build time
     for (uint8_t i = 0; i < BRIDGE_STATUS_SLOTS; i++) {

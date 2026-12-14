@@ -47,13 +47,26 @@ typedef struct __attribute__((packed)) {
     char name[20];            // advertised name if seen this session, NUL-padded
 } bridge_slot_status_t;
 
+// bridge_status_t.reset_reason: our own codes, so the page needn't track ESP-IDF's enum.
+enum {
+    BRIDGE_RESET_UNKNOWN = 0,
+    BRIDGE_RESET_POWER_ON = 1,   // plugged in, or the PC cut USB power
+    BRIDGE_RESET_SOFTWARE = 2,   // the firmware restarted itself (e.g. after a firmware update)
+    BRIDGE_RESET_CRASH = 3,      // panic / exception
+    BRIDGE_RESET_WATCHDOG = 4,   // a task or interrupt hung
+    BRIDGE_RESET_BROWNOUT = 5,   // supply voltage dropped
+    BRIDGE_RESET_USB = 6,        // reset through the chip's USB serial/JTAG (e.g. by a flasher)
+    BRIDGE_RESET_OTHER = 7,
+};
+
 typedef struct __attribute__((packed)) {
     uint8_t version;          // BRIDGE_STATUS_VERSION
     uint8_t slot_size;        // sizeof(bridge_slot_status_t)
     uint8_t slot_count;       // BRIDGE_STATUS_SLOTS
     uint8_t host;             // 0 PC active, 1 PC asleep, 2 no PC (as the bridge acts on it)
     uint8_t flags;            // bit0 pairing on, bit1 PC allows remote wakeup
-    uint8_t reserved[3];
+    uint8_t reset_reason;     // why the bridge last started: BRIDGE_RESET_* (0 = firmware too old to say)
+    uint8_t reserved[2];
     uint32_t uptime_ms;
     char firmware[24];        // build id, NUL-padded
     bridge_slot_status_t slot[BRIDGE_STATUS_SLOTS];

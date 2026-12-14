@@ -70,6 +70,7 @@
   .notice.warn { background: var(--warn-soft); color: var(--warn); }
   .notice.info { background: var(--accent-soft); color: var(--accent); }
   .hidden { display: none !important; }
+  .kv b.bad { color: #c0392b; }
   .update { margin-top: 14px; }
   .update h2 { font-size: 16px; margin: 0 0 6px; }
   .update .step { font-size: 14px; margin: 6px 0 10px; }
@@ -147,6 +148,8 @@ const ROM_PID = 0x1001;   // the ESP32-S3 ROM's USB serial port in download mode
 const RTC_CNTL_OPTION1_REG = 0x6000812C, RTC_CNTL_FORCE_DOWNLOAD_BOOT = 0x1;   // ESP32-S3
 const REQ = { LOG_READ: 0x10, REBOOT_DOWNLOAD: 0x11, PAIRING: 0x14, FORGET_ALL: 0x15, STATUS: 0x16, RUMBLE_TEST: 0x17, FORGET_PAD: 0x18 };
 const HOST = ["active", "asleep", "off / no PC"];
+// bridge_status_t.reset_reason (src/debug_if.h); 0 = firmware too old to say.
+const RESET = [null, "power-on", "a restart", "a CRASH", "a WATCHDOG reset", "a power dip", "a USB reset", "a restart"];
 const STATE = { FREE: 0, CONNECTING: 1, SECURING: 2, SETUP: 3, READY: 4 };
 
 let dev = null, busy = false, timer = null, lastStatus = null, logText = "", updating = false, latest = null;
@@ -379,7 +382,7 @@ function parseStatus(v) {
     return s;
   };
   const st = { host: v.getUint8(3), pairing: !!(v.getUint8(4) & 1), wake: !!(v.getUint8(4) & 2),
-               uptime: v.getUint32(8, true), firmware: text(12, 24), slots: [] };
+               reset: v.getUint8(5), uptime: v.getUint32(8, true), firmware: text(12, 24), slots: [] };
   for (let i = 0; i < slotCount; i++) {
     const o = 36 + i * slotSize;
     const addr = [...Array(6)].map((_, k) => v.getUint8(o + 2 + k).toString(16).padStart(2, "0")).join(":");
@@ -484,7 +487,9 @@ function renderBridge(st) {
   $("wake").textContent = st.wake ? "allowed" : "seen after the PC first sleeps";
   $("fw").textContent = st.firmware || "–";
   const m = Math.floor(st.uptime / 60000);
-  $("uptime").textContent = m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
+  $("uptime").textContent = (m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min") +
+    (RESET[st.reset] ? ` (after ${RESET[st.reset]})` : "");
+  $("uptime").classList.toggle("bad", st.reset === 3 || st.reset === 4 || st.reset === 5);
   const n = st.slots.filter((s) => s.state === STATE.READY).length;
   $("subtitle").textContent = `Connected · ${n} of ${st.slots.length} pads on`;
 }

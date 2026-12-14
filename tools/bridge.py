@@ -60,10 +60,13 @@ def read_log(dev):
     return bytes(data).decode("utf-8", errors="replace")
 
 
+RESET_NAMES = ["unknown", "power-on", "software", "CRASH", "WATCHDOG", "brown-out", "USB", "other"]
+
+
 def read_status(dev):
     """Parses bridge_status_t (src/debug_if.h)."""
     data = bytes(dev.ctrl_transfer(VENDOR_ITF_IN, REQ_STATUS, 0, ITF_DEBUG, 1024, timeout=1000))
-    version, slot_size, slot_count, host, flags = struct.unpack_from("<5B", data, 0)
+    version, slot_size, slot_count, host, flags, reset = struct.unpack_from("<6B", data, 0)
     if version != 1:
         raise SystemExit(f"status version {version} not understood by this tool")
     uptime_ms, = struct.unpack_from("<I", data, 8)
@@ -79,7 +82,8 @@ def read_status(dev):
                           turned_off=bool(sflags & 2), addr=addr, rssi=rssi, battery=None if battery == 255 else battery,
                           interval_ms=itvl / 100, input_age_s=None if age == 0xFFFFFFFF else age / 1000, name=name))
     return dict(host=HOST_NAMES[host] if host < 3 else host, pairing=bool(flags & 1), remote_wakeup=bool(flags & 2),
-                uptime_s=uptime_ms / 1000, firmware=firmware, slots=slots)
+                uptime_s=uptime_ms / 1000, firmware=firmware, slots=slots,
+                reset=RESET_NAMES[reset] if reset < len(RESET_NAMES) else reset)
 
 
 def command(dev, request, value=0):
@@ -141,7 +145,7 @@ def main():
         command(dev, REQ_FORGET_ALL)
     elif args.cmd == "status":
         st = read_status(dev)
-        print(f"firmware {st['firmware']}, up {st['uptime_s']:.0f} s, PC {st['host']}, "
+        print(f"firmware {st['firmware']}, up {st['uptime_s']:.0f} s (started by {st['reset']}), PC {st['host']}, "
               f"pairing {'on' if st['pairing'] else 'off'}, remote wakeup {'allowed' if st['remote_wakeup'] else '-'}")
         for i, sl in enumerate(st["slots"]):
             age = "-" if sl["input_age_s"] is None else f"{sl['input_age_s']:.0f} s ago"

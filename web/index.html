@@ -70,6 +70,12 @@
   .notice.warn { background: var(--warn-soft); color: var(--warn); }
   .notice.info { background: var(--accent-soft); color: var(--accent); }
   .hidden { display: none !important; }
+  .update { margin-top: 14px; }
+  .update h2 { font-size: 16px; margin: 0 0 6px; }
+  .update .step { font-size: 14px; margin: 6px 0 10px; }
+  .progress { height: 10px; border-radius: 5px; background: var(--idle-soft); overflow: hidden; }
+  .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .update .buttons { display: flex; gap: 10px; margin-top: 12px; }
   .help { color: var(--muted); font-size: 13px; margin-top: 26px; }
   .help li { margin: 3px 0; }
 </style>
@@ -100,7 +106,19 @@
     <span class="kv">Firmware: <b id="fw">–</b></span>
     <span class="kv">Up: <b id="uptime">–</b></span>
     <div class="grow"></div>
+    <button id="update" disabled>Update firmware…</button>
     <button class="danger" id="forgetall" disabled>Forget all pads</button>
+  </section>
+
+  <section class="card update hidden" id="updatebox">
+    <h2>Firmware update</h2>
+    <div class="step" id="updatestep"></div>
+    <div class="progress"><div id="updatebar"></div></div>
+    <div class="buttons">
+      <button class="primary hidden" id="updateport">Choose the bridge's update port</button>
+      <button class="primary hidden" id="updatego">Install</button>
+      <button id="updateclose">Close</button>
+    </div>
   </section>
 
   <details id="logbox">
@@ -115,6 +133,8 @@
       <li><b>Wake a pad:</b> press its Stadia button. Pads switch themselves off after a while without input.</li>
       <li><b>Rumble</b> buzzes one pad, to find which is which. <b>Forget</b> removes a pad and frees its player.</li>
       <li>Only one program can talk to the bridge at a time: close <code>bridge.py</code> while this page is connected.</li>
+      <li>Bridge not showing up after an interrupted update? <a href="#" id="repair">Repair it</a>: this writes the
+        firmware again through its update port.</li>
     </ul>
   </div>
 </main>
@@ -123,11 +143,12 @@
 "use strict";
 // Talks to the bridge's debug interface (src/debug_if.h) with vendor control requests over WebUSB.
 const VID = 0x303A, PID = 0x81F0, ITF = 4;
-const REQ = { LOG_READ: 0x10, PAIRING: 0x14, FORGET_ALL: 0x15, STATUS: 0x16, RUMBLE_TEST: 0x17, FORGET_PAD: 0x18 };
+const ROM_PID = 0x1001;   // the ESP32-S3 ROM's USB serial port in download mode
+const REQ = { LOG_READ: 0x10, REBOOT_DOWNLOAD: 0x11, PAIRING: 0x14, FORGET_ALL: 0x15, STATUS: 0x16, RUMBLE_TEST: 0x17, FORGET_PAD: 0x18 };
 const HOST = ["active", "asleep", "off / no PC"];
 const STATE = { FREE: 0, CONNECTING: 1, SECURING: 2, SETUP: 3, READY: 4 };
 
-let dev = null, busy = false, timer = null, lastStatus = null, logText = "";
+let dev = null, busy = false, timer = null, lastStatus = null, logText = "", updating = false, latest = null;
 const $ = (id) => document.getElementById(id);
 
 function setup() {
@@ -146,11 +167,23 @@ function setup() {
     }
   };
   navigator.usb.addEventListener("connect", (e) => { if (!dev) open(e.device); });
-  navigator.usb.addEventListener("disconnect", (e) => { if (e.device === dev) closed("The bridge was unplugged."); });
+  navigator.usb.addEventListener("disconnect", (e) => {
+    if (e.device === dev) closed(updating ? "Updating…" : "The bridge was unplugged.");
+  });
   $("pairing").onchange = () => command(REQ.PAIRING, $("pairing").checked ? 1 : 0);
   $("forgetall").onclick = () => {
     if (confirm("Forget all pads? Each pad then has to be paired again (Stadia + Y).")) command(REQ.FORGET_ALL, 0);
   };
+  $("update").onclick = startUpdate;
+  $("repair").onclick = async (e) => {
+    e.preventDefault();
+    if (updating) return;
+    await fetchManifest();
+    if (!latest) { updateStep("No firmware is published next to this page.", 0, true); return; }
+    if (!("serial" in navigator)) { updateStep("Repairing needs Web Serial, which Edge and Chrome have.", 0, true); return; }
+    runUpdate(latest);
+  };
+  $("updateclose").onclick = () => { if (!updating) $("updatebox").classList.add("hidden"); };
   renderPads(null);
   // A bridge this site was allowed to use before reconnects without asking.
   navigator.usb.getDevices().then((ds) => { const d = ds.find((x) => x.vendorId === VID && x.productId === PID); if (d) open(d); });
@@ -173,6 +206,126 @@ async function open(d) {
   if (timer) clearInterval(timer);
   timer = setInterval(tick, 300);
   tick();
+  fetchManifest();
+  if (updating) updateStep("Done. The bridge is running the new firmware.", 100, true);
+}
+
+async function fetchManifest() {
+  try {
+    const r = await fetch("firmware/manifest.json", { cache: "no-store" });
+    latest = r.ok ? await r.json() : null;
+  } catch (_) { latest = null; }
+}
+
+// --- Firmware update: reboot the bridge into the ROM bootloader over WebUSB, then flash it with
+// esptool-js over Web Serial (the ROM shows up as a USB serial port, 303A:1001).
+
+function updateStep(text, percent, finished) {
+  $("updatebox").classList.remove("hidden");
+  $("updatestep").textContent = text;
+  if (percent !== undefined) $("updatebar").style.width = percent + "%";
+  if (finished) { updating = false; $("updateclose").disabled = false; }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function startUpdate() {
+  if (!("serial" in navigator)) {
+    updateStep("Updating needs Web Serial, which Edge and Chrome have.", 0, true);
+    return;
+  }
+  await fetchManifest();
+  if (!latest) {
+    updateStep("No firmware is published next to this page (firmware/manifest.json is missing).", 0, true);
+    return;
+  }
+  const current = lastStatus ? lastStatus.firmware : "?";
+  updateStep(`Installed: ${current}. Available: ${latest.version} (built ${latest.built}). ` +
+             "The pads drop off for about a minute and reconnect by themselves afterwards.", 0, false);
+  $("updatego").classList.remove("hidden");
+  $("updatego").onclick = () => { $("updatego").classList.add("hidden"); runUpdate(latest); };
+}
+
+async function runUpdate(man) {
+  updating = true;
+  $("updateclose").disabled = true;
+  try {
+    updateStep("Downloading the firmware…", 2);
+    const files = [];
+    for (const f of man.files) {
+      const r = await fetch("firmware/" + f.path, { cache: "no-store" });
+      if (!r.ok) throw new Error(`download of ${f.path} failed (${r.status})`);
+      const data = new Uint8Array(await r.arrayBuffer());
+      if (data.length !== f.size) throw new Error(`${f.path} is ${data.length} bytes, expected ${f.size}`);
+      files.push({ data, address: f.offset });
+    }
+    const { ESPLoader, Transport } = await import("./vendor/esptool-js/esptool.js");
+
+    if (dev) {
+      updateStep("Restarting the bridge into update mode…", 5);
+      if (timer) clearInterval(timer);
+      try {
+        await dev.controlTransferOut({ requestType: "vendor", recipient: "interface", request: REQ.REBOOT_DOWNLOAD, value: 0, index: ITF });
+      } catch (_) { /* it may drop off the bus before answering */ }
+      try { await dev.close(); } catch (_) {}
+    }
+
+    let port = null;
+    for (let i = 0; i < 20 && !port; i++) {
+      await sleep(250);
+      port = (await navigator.serial.getPorts()).find((p) => {
+        const info = p.getInfo();
+        return info.usbVendorId === VID && info.usbProductId === ROM_PID;
+      });
+    }
+    if (!port) {
+      // First update from this browser: it has to be allowed to use the port once.
+      updateStep("Choose the bridge's update port in the list (a USB serial device, COM…).", 8);
+      port = await new Promise((resolve, reject) => {
+        const b = $("updateport");
+        b.classList.remove("hidden");
+        b.onclick = async () => {
+          try {
+            const p = await navigator.serial.requestPort({ filters: [{ usbVendorId: VID, usbProductId: ROM_PID }] });
+            b.classList.add("hidden");
+            resolve(p);
+          } catch (e) { if (e.name !== "NotFoundError") reject(e); }
+        };
+      });
+    }
+
+    updateStep("Connecting to the bridge's bootloader…", 10);
+    const transport = new Transport(port, false);
+    const terminal = { clean() {}, writeLine(s) { console.log("[esptool]", s); }, write(s) { console.log("[esptool]", s); } };
+    const loader = new ESPLoader({ transport, baudrate: 115200, terminal });
+    const chip = await loader.main("no_reset");
+    const total = files.reduce((n, f) => n + f.data.length, 0);
+    const before = files.map((f, i) => files.slice(0, i).reduce((n, g) => n + g.data.length, 0));
+    updateStep(`Writing the firmware to the ${chip}…`, 12);
+    await loader.writeFlash({
+      fileArray: files, flashSize: "keep", flashMode: "keep", flashFreq: "keep", eraseAll: false, compress: true,
+      reportProgress: (i, written, size) => {
+        const done = before[i] + (written / size) * files[i].data.length;
+        updateStep("Writing the firmware…", 12 + Math.round((done / total) * 83));
+      },
+    });
+    updateStep("Restarting the bridge…", 96);
+    await loader.after("hard_reset");
+    try { await transport.disconnect(); } catch (_) {}
+    updateStep("Waiting for the bridge to come back…", 98);
+    for (let i = 0; i < 40 && updating; i++) {   // open() finishes the update when it reconnects
+      await sleep(500);
+      if (!dev) {
+        const d = (await navigator.usb.getDevices()).find((x) => x.vendorId === VID && x.productId === PID);
+        if (d) await open(d);
+      }
+    }
+    if (updating) updateStep("The firmware is written, but the bridge hasn't come back. Unplug it and plug it in again.", 100, true);
+  } catch (e) {
+    console.error(e);
+    updateStep("The update failed: " + (e.message || e) + ". Unplug the bridge and plug it in again; " +
+               "it still has its old firmware unless writing had started, in which case run the update again.", undefined, true);
+  }
 }
 
 function closed(msg) {
@@ -315,6 +468,10 @@ function renderPads(st) {
 function renderBridge(st) {
   $("pairing").disabled = !st;
   $("forgetall").disabled = !st;
+  $("update").disabled = !st || updating;
+  if (st && latest) {
+    $("update").textContent = latest.version !== st.firmware ? `Update to ${latest.version}…` : "Reinstall firmware…";
+  }
   if (!st) { ["host", "wake", "fw", "uptime"].forEach((id) => ($(id).textContent = "–")); return; }
   if (document.activeElement !== $("pairing")) $("pairing").checked = st.pairing;
   $("host").textContent = HOST[st.host] || st.host;

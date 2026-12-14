@@ -40,8 +40,14 @@ static const char *TAG = "pads";
 
 typedef enum { PAD_FREE = 0, PAD_CONNECTING, PAD_SECURING, PAD_SETUP, PAD_READY } pad_state_t;
 
+// A pad that connects but never finishes encryption (seen once: no ENC_CHANGE at all, link kept up) or
+// setup would hold its slot forever. Past these limits the link is dropped and the pad reconnects.
+#define SECURING_TIMEOUT_MS 5000    // normally ~0.1-1.2 s
+#define SETUP_TIMEOUT_MS 30000      // normally up to ~16 s: pads are set up one at a time
+
 typedef struct {
     pad_state_t state;
+    uint32_t state_since_ms;  // now_ms() when SECURING or SETUP began
     uint16_t conn;
     ble_addr_t addr;
     uint16_t input_handle;    // value handle of input report 3
@@ -398,7 +404,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 {
     const int arg_slot = (int)(intptr_t)arg;
     struct ble_gap_conn_desc desc;
-    int slot;
+    int slot, rc;
 
     switch (event->type) {
     case BLE_GAP_EVENT_DISC:
@@ -421,9 +427,14 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             return 0;
         }
         s_pads[arg_slot].conn = event->connect.conn_handle;
+        s_pads[arg_slot].state_since_ms = now_ms();
         s_pads[arg_slot].state = PAD_SECURING;
         ESP_LOGI(TAG, "slot %d: connected (conn %u), starting encryption", arg_slot, event->connect.conn_handle);
-        ble_gap_security_initiate(event->connect.conn_handle);
+        rc = ble_gap_security_initiate(event->connect.conn_handle);
+        if (rc != 0) {
+            // BLE_HS_EALREADY: the pad started it first; its ENC_CHANGE still comes. The timeout catches the rest.
+            ESP_LOGW(TAG, "slot %d: starting encryption returned %d", arg_slot, rc);
+        }
         scan_start();
         return 0;
 
@@ -437,6 +448,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
                      desc.sec_state.key_size);
             // A bonded pad also asks for encryption itself, so this can come twice: set up once.
             if (s_pads[slot].state == PAD_SECURING) {
+                s_pads[slot].state_since_ms = now_ms();
                 s_pads[slot].state = PAD_SETUP;
                 post(EV_ENCRYPTED, slot, 0);
             }
@@ -969,6 +981,16 @@ void pads_poll(void)
         if (s_synced && !s_connecting && !ble_gap_disc_active() && free_slot() >= 0 && s_host != PADS_HOST_ABSENT) {
             ESP_LOGW(TAG, "scan had stopped; restarting it");
             scan_start();
+        }
+        for (int i = 0; i < PADS_MAX; i++) {
+            const pad_state_t st = s_pads[i].state;
+            const uint32_t limit = st == PAD_SECURING ? SECURING_TIMEOUT_MS : st == PAD_SETUP ? SETUP_TIMEOUT_MS : 0;
+            if (limit && t - s_pads[i].state_since_ms > limit) {
+                ESP_LOGW(TAG, "slot %d: stuck %s for %" PRIu32 " ms; dropping the link so it reconnects", i,
+                         st == PAD_SECURING ? "in encryption" : "in setup", t - s_pads[i].state_since_ms);
+                s_pads[i].state_since_ms = t;   // once per limit, until the disconnect arrives
+                ble_gap_terminate(s_pads[i].conn, BLE_ERR_REM_USER_CONN_TERM);
+            }
         }
     }
     for (int i = 0; i < PADS_MAX; i++) {

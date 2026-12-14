@@ -31,6 +31,8 @@ typedef struct {
     volatile bool presence_pending;  // receiver mode: (re)send the presence packet
     volatile bool announce_pending;  // receiver mode: send the pad's announce + battery packets
     uint8_t announce_step;
+    volatile uint8_t battery;         // receiver mode: level 0..255
+    volatile bool battery_pending;    // receiver mode: send a battery status message
     CFG_TUSB_MEM_ALIGN uint8_t in_buf[XINPUT_EP_SIZE];
     CFG_TUSB_MEM_ALIGN uint8_t out_buf[XINPUT_EP_SIZE];
 } xinput_itf_t;
@@ -76,6 +78,18 @@ void xinput_set_connected(uint8_t player, bool connected)
     }
 }
 
+void xinput_set_battery(uint8_t player, uint8_t level)
+{
+    if (player >= XINPUT_MAX_PLAYERS) {
+        return;
+    }
+    xinput_itf_t *p = &s_itf[player];
+    if (p->battery != level) {
+        p->battery = level;
+        p->battery_pending = true;
+    }
+}
+
 void xinput_poll(void)
 {
 #if BRIDGE_RECEIVER_MODE
@@ -96,7 +110,17 @@ void xinput_poll(void)
     }
     for (uint8_t i = 0; i < XINPUT_MAX_PLAYERS; i++) {
         xinput_itf_t *p = &s_itf[i];
-        if (!xinput_ready(i) || p->presence_pending || !p->announce_pending || !p->told_connected) {
+        if (!xinput_ready(i) || p->presence_pending || !p->told_connected) {
+            continue;
+        }
+        if (!p->announce_pending) {
+            if (p->battery_pending) {
+                uint8_t b[29] = {0x00, 0x00, 0x00, 0x13, p->battery};
+                if (send_in(i, b, sizeof(b))) {
+                    p->battery_pending = false;
+                    ESP_LOGI(TAG, "player %u: battery level %u/255", i + 1, b[4]);
+                }
+            }
             continue;
         }
         // What a real pad sends after 08 80 (captures in libxenon usbctrl.c and the octet project):
@@ -115,9 +139,11 @@ void xinput_poll(void)
             memcpy(&m[6], mac, 6);
             m[12] = i;   // 7-byte serial: chip MAC + player, unique per slot
             memcpy(&m[13], tail, sizeof(tail));
+            m[17] = p->battery;   // initial battery level (SDL reads it here)
         } else {
             m[3] = 0x13;
-            m[4] = 0xE6;   // battery level as a real pad reports it (full-ish)
+            m[4] = p->battery;
+            p->battery_pending = false;
         }
         if (send_in(i, m, sizeof(m))) {
             ESP_LOGI(TAG, "player %u: sent %s", i + 1, p->announce_step == 0 ? "announce" : "battery status");
@@ -233,6 +259,9 @@ static void reset_all(void)
 static void xi_init(void)
 {
     memset(s_itf, 0, sizeof(s_itf));
+    for (uint8_t i = 0; i < XINPUT_MAX_PLAYERS; i++) {
+        s_itf[i].battery = 0xE6;   // what a real pad reports when nearly full, until the pad tells us
+    }
     reset_all();
 }
 

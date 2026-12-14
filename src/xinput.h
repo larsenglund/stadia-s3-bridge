@@ -64,6 +64,10 @@ bool xinput_ready(uint8_t player);
 // Receiver mode: whether a pad is connected on this slot. Wired mode: ignored (always present).
 void xinput_set_connected(uint8_t player, bool connected);
 
+// Receiver mode: battery level 0..255 (SDL reads it linearly as 0..100 %). Sent in the announce and
+// again whenever it changes. Until set, a real pad's "nearly full" value is used.
+void xinput_set_battery(uint8_t player, uint8_t level);
+
 // Call often from the main loop: sends pending presence packets (receiver mode).
 void xinput_poll(void);
 

@@ -25,6 +25,8 @@ static const char *TAG = "pads";
 #define UUID_REPORT 0x2A4D
 #define UUID_REPORT_REF 0x2908
 #define UUID_CCCD 0x2902
+#define UUID_BATTERY_SERVICE 0x180F
+#define UUID_BATTERY_LEVEL 0x2A19
 #define APPEARANCE_GAMEPAD 0x03C4
 
 #define STADIA_INPUT_REPORT_ID 3
@@ -43,12 +45,15 @@ typedef struct {
     ble_addr_t addr;
     uint16_t input_handle;    // value handle of input report 3
     uint16_t rumble_handle;   // value handle of output report 5
+    uint16_t battery_handle;  // value handle of the Battery Level characteristic (0 if none)
+    bool battery_notify;      // the pad sends level changes itself; otherwise it is re-read
     bool rumble_no_rsp;
     uint8_t rumble_sent[2];
     bool rumble_valid;
 } pad_t;
 
-typedef enum { EV_ENCRYPTED, EV_DISCONNECTED, EV_CONNECT_FAILED } ev_type_t;
+typedef enum { EV_ENCRYPTED, EV_DISCONNECTED, EV_CONNECT_FAILED, EV_BATTERY_READ } ev_type_t;
+#define BATTERY_READ_MS (5u * 60u * 1000u)
 typedef struct {
     ev_type_t type;
     uint8_t slot;
@@ -440,7 +445,19 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_NOTIFY_RX: {
         slot = slot_by_conn(event->notify_rx.conn_handle);
-        if (slot < 0 || s_pads[slot].state != PAD_READY || event->notify_rx.attr_handle != s_pads[slot].input_handle) {
+        if (slot < 0 || s_pads[slot].state != PAD_READY) {
+            return 0;
+        }
+        if (event->notify_rx.attr_handle == s_pads[slot].battery_handle && s_pads[slot].battery_handle) {
+            uint8_t level = 0;
+            os_mbuf_copydata(event->notify_rx.om, 0, 1, &level);
+            ESP_LOGI(TAG, "slot %d: battery %u%%", slot, level);
+            if (s_cb.battery) {
+                s_cb.battery((uint8_t)slot, level);
+            }
+            return 0;
+        }
+        if (event->notify_rx.attr_handle != s_pads[slot].input_handle) {
             return 0;
         }
         uint8_t buf[32];
@@ -568,6 +585,66 @@ static int on_write(uint16_t conn, const struct ble_gatt_error *error, struct bl
     return 0;
 }
 
+// Battery Service: read the level once and subscribe to changes. Missing service is not an error.
+static void setup_battery(int slot)
+{
+    pad_t *p = &s_pads[slot];
+    static const ble_uuid16_t bas_uuid = BLE_UUID16_INIT(UUID_BATTERY_SERVICE);
+    svc_range_t svc = {0};
+    int rc = gatt_wait(ble_gattc_disc_svc_by_uuid(p->conn, &bas_uuid.u, on_svc, &svc));
+    if (rc != 0 || svc.start == 0) {
+        ESP_LOGI(TAG, "slot %d: no Battery Service (rc %d)", slot, rc);
+        return;
+    }
+    s_nchrs = 0;
+    if (gatt_wait(ble_gattc_disc_all_chrs(p->conn, svc.start, svc.end, on_chr, NULL)) != 0) {
+        return;
+    }
+    for (int i = 0; i < s_nchrs; i++) {
+        chr_t *c = &s_chrs[i];
+        if (c->uuid != UUID_BATTERY_LEVEL) {
+            continue;
+        }
+        p->battery_handle = c->val;
+        s_read_len = 0;
+        if (gatt_wait(ble_gattc_read(p->conn, c->val, on_read, NULL)) == 0 && s_read_len >= 1) {
+            ESP_LOGI(TAG, "slot %d: battery %u%%", slot, s_read_buf[0]);
+            if (s_cb.battery) {
+                s_cb.battery((uint8_t)slot, s_read_buf[0]);
+            }
+        }
+        if (c->props & BLE_GATT_CHR_PROP_NOTIFY) {
+            const uint16_t end = (i + 1 < s_nchrs) ? s_chrs[i + 1].def - 1 : svc.end;
+            if (end > c->val && gatt_wait(ble_gattc_disc_all_dscs(p->conn, c->val, end, on_dsc, c)) == 0 && c->cccd) {
+                const uint8_t on[2] = {0x01, 0x00};
+                rc = gatt_wait(ble_gattc_write_flat(p->conn, c->cccd, on, sizeof(on), on_write, NULL));
+                ESP_LOGI(TAG, "slot %d: subscribed to battery level (rc %d)", slot, rc);
+                p->battery_notify = rc == 0;
+            }
+        }
+        if (!p->battery_notify) {
+            ESP_LOGI(TAG, "slot %d: battery level doesn't notify; reading it every %u min", slot,
+                     BATTERY_READ_MS / 60000u);
+        }
+        return;
+    }
+}
+
+static void read_battery(int slot)
+{
+    pad_t *p = &s_pads[slot];
+    if (p->state != PAD_READY || !p->battery_handle) {
+        return;
+    }
+    s_read_len = 0;
+    if (gatt_wait(ble_gattc_read(p->conn, p->battery_handle, on_read, NULL)) == 0 && s_read_len >= 1) {
+        ESP_LOGI(TAG, "slot %d: battery %u%%", slot, s_read_buf[0]);
+        if (s_cb.battery) {
+            s_cb.battery((uint8_t)slot, s_read_buf[0]);
+        }
+    }
+}
+
 // Discover the HID service, read the Report Map, find input report 3 and output report 5, subscribe.
 static int setup_pad(int slot)
 {
@@ -629,6 +706,7 @@ static int setup_pad(int slot)
         ESP_LOGE(TAG, "slot %d: no input report %d", slot, STADIA_INPUT_REPORT_ID);
         return BLE_HS_ENOENT;
     }
+    setup_battery(slot);   // optional: a pad without it still works
     return 0;
 }
 
@@ -662,6 +740,9 @@ static void worker_task(void *arg)
             scan_start();
             break;
         }
+        case EV_BATTERY_READ:
+            read_battery(ev.slot);
+            break;
         case EV_CONNECT_FAILED:
             memset(p, 0, sizeof(*p));
             scan_start();
@@ -817,6 +898,15 @@ void pads_set_host(pads_host_t host)
 void pads_poll(void)
 {
     const uint32_t t = now_ms();
+    static uint32_t last_battery_ms;
+    if (t - last_battery_ms >= BATTERY_READ_MS) {
+        last_battery_ms = t;
+        for (int i = 0; i < PADS_MAX; i++) {
+            if (s_pads[i].state == PAD_READY && s_pads[i].battery_handle && !s_pads[i].battery_notify) {
+                post(EV_BATTERY_READ, i, 0);
+            }
+        }
+    }
     // Watchdog: keep scanning whenever a slot is free and no connection is being set up.
     static uint32_t last_check_ms;
     if (t - last_check_ms >= 2000) {

@@ -15,6 +15,7 @@
 typedef struct {
     void (*connected)(uint8_t slot, bool connected);                    // pad ready / gone
     void (*input)(uint8_t slot, const uint8_t *report, uint16_t len);   // input report payload (no report ID)
+    void (*battery)(uint8_t slot, uint8_t percent);                     // Battery Service level, 0..100
 } pads_callbacks_t;
 
 // Starts NimBLE (needs NVS initialised). Scanning for new pads starts once the stack is up.

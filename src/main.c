@@ -134,6 +134,14 @@ static void on_pad_connected(uint8_t slot, bool connected)
     s_rumble[slot][0] = s_rumble[slot][1] = 0;
 }
 
+static void on_pad_battery(uint8_t slot, uint8_t percent)
+{
+    if (percent > 100) {
+        percent = 100;
+    }
+    xinput_set_battery(slot, (uint8_t)(percent * 255u / 100u));
+}
+
 static void on_pad_input(uint8_t slot, const uint8_t *report, uint16_t len)
 {
     static uint32_t logged[PADS_MAX];
@@ -218,7 +226,7 @@ void app_main(void)
     ESP_LOGI(TAG, "stadia-s3-bridge (%d XInput players, %s mode), reset reason: %s", XINPUT_MAX_PLAYERS,
              BRIDGE_RECEIVER_MODE ? "receiver" : "wired", reset_reason_name(esp_reset_reason()));
 
-    const pads_callbacks_t pcb = {.connected = on_pad_connected, .input = on_pad_input};
+    const pads_callbacks_t pcb = {.connected = on_pad_connected, .input = on_pad_input, .battery = on_pad_battery};
     pads_init(&pcb);
 
     xinput_gamepad_t last[XINPUT_MAX_PLAYERS];

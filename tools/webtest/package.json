@@ -1,0 +1,9 @@
+{
+  "name": "stadia-bridge-webtest",
+  "private": true,
+  "description": "Runs web/index.html's status parser and firmware-update path against a real bridge from Node (node-usb WebUSB + serialport), since the app's browser pane has no USB/serial device picker.",
+  "dependencies": {
+    "serialport": "^12.0.0",
+    "usb": "^2.14.0"
+  }
+}

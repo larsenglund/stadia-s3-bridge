@@ -12,3 +12,4 @@ sdkconfig.esp32s3.old
 managed_components/
 
 web/firmware/
+node_modules/

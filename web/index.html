@@ -144,6 +144,7 @@
 // Talks to the bridge's debug interface (src/debug_if.h) with vendor control requests over WebUSB.
 const VID = 0x303A, PID = 0x81F0, ITF = 4;
 const ROM_PID = 0x1001;   // the ESP32-S3 ROM's USB serial port in download mode
+const RTC_CNTL_OPTION1_REG = 0x6000812C, RTC_CNTL_FORCE_DOWNLOAD_BOOT = 0x1;   // ESP32-S3
 const REQ = { LOG_READ: 0x10, REBOOT_DOWNLOAD: 0x11, PAIRING: 0x14, FORGET_ALL: 0x15, STATUS: 0x16, RUMBLE_TEST: 0x17, FORGET_PAD: 0x18 };
 const HOST = ["active", "asleep", "off / no PC"];
 const STATE = { FREE: 0, CONNECTING: 1, SECURING: 2, SETUP: 3, READY: 4 };
@@ -310,7 +311,12 @@ async function runUpdate(man) {
       },
     });
     updateStep("Restarting the bridge…", 96);
-    await loader.after("hard_reset");
+    // Our reboot-to-download set RTC_CNTL_FORCE_DOWNLOAD_BOOT; it survives the reset, so clear it first or the
+    // chip boots straight back into the bootloader (Python esptool does the same for the ESP32-S3).
+    await loader.writeReg(RTC_CNTL_OPTION1_REG, 0, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+    // Python esptool's USB-JTAG hard reset: RTS on (chip in reset), 200 ms, RTS off. esptool-js 0.7.1's
+    // "hard_reset" only lowers RTS, which doesn't reset the chip, so spell the sequence out.
+    await loader.after("custom_reset", undefined, "D0|R1|W200|R0|W200");
     try { await transport.disconnect(); } catch (_) {}
     updateStep("Waiting for the bridge to come back…", 98);
     for (let i = 0; i < 40 && updating; i++) {   // open() finishes the update when it reconnects

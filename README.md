@@ -40,6 +40,16 @@ Local test: `pio run`, then `python tools/web_firmware.py`, then
 `python -m http.server 8765 --directory web` and open http://localhost:8765 in Edge.
 `tools/webtest/` runs the page's status parser and firmware update against a real bridge from Node.
 
+## Troubleshooting
+
+- **A gamepad test site shows no controllers:** browsers hide controllers from a page until a button is
+  pressed on one while that tab is in front. If XInput sees the pads (`python tools/xinput_test.py`) but a
+  browser still doesn't, restart that browser fully (`chrome://restart` / `edge://restart`). A Chrome that
+  had been running in the background for weeks, from before the bridge was first plugged in, never showed
+  the pads, while a freshly started Chrome or Edge showed all of them at once.
+- **The bridge restarted by itself:** the page shows why next to "Up" (red for a crash, watchdog or power
+  dip); `tools/bridge.py status` prints it too.
+
 ## Build & flash (PowerShell)
 
 ESP-IDF 5.5.1 through PlatformIO (pioarduino 55.03.35). ESP-IDF refuses Git Bash, and the `pio` on

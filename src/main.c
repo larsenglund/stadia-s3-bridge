@@ -28,7 +28,9 @@
 
 static const char *TAG = "bridge";
 
-#define LED_GPIO GPIO_NUM_21   // XIAO ESP32S3 user LED, active low
+#define LED_GPIO GPIO_NUM_21    // XIAO ESP32S3 user LED, active low
+#define BOOT_GPIO GPIO_NUM_0    // XIAO ESP32S3 BOOT button, active low (external pull-up on the board)
+#define FORGET_HOLD_MS 5000     // hold BOOT this long to forget all pads
 
 #define NOTIFY_REBOOT_DOWNLOAD (1u << 0)
 #define NOTIFY_FORGET_ALL (1u << 1)
@@ -220,6 +222,8 @@ void app_main(void)
     s_main_task = xTaskGetCurrentTaskHandle();
     gpio_set_direction(LED_GPIO, GPIO_MODE_OUTPUT);
     gpio_set_level(LED_GPIO, 1);
+    gpio_set_direction(BOOT_GPIO, GPIO_MODE_INPUT);
+    gpio_set_pull_mode(BOOT_GPIO, GPIO_PULLUP_ONLY);
     nvs_start();
     usb_start();
 
@@ -234,6 +238,8 @@ void app_main(void)
     uint32_t sent[XINPUT_MAX_PLAYERS] = {0};
     uint32_t last_log_ms = 0;
     pads_host_t host_raw = PADS_HOST_ACTIVE;
+    bool boot_down = false, boot_done = false, boot_armed = false;
+    uint32_t boot_since_ms = 0, led_off_until_ms = 0;
     uint32_t host_since_ms = 0;
 
     for (;;) {
@@ -320,7 +326,34 @@ void app_main(void)
             }
         }
 
-        gpio_set_level(LED_GPIO, pads ? 0 : 1);   // LED on while any pad is connected
+        // BOOT held 5 s: forget all pads. The LED blinks fast while it is held, then stays off for 1 s.
+        const bool boot_pressed = gpio_get_level(BOOT_GPIO) == 0;
+        if (!boot_pressed) {
+            boot_armed = true;   // count a long press only after the button has been seen released
+        }
+        if (boot_pressed && boot_armed) {
+            if (!boot_down) {
+                boot_down = true;
+                boot_since_ms = ms;
+                boot_done = false;
+            } else if (!boot_done && ms - boot_since_ms >= FORGET_HOLD_MS) {
+                boot_done = true;
+                ESP_LOGI(TAG, "BOOT held %d s: forgetting all pads", FORGET_HOLD_MS / 1000);
+                pads_forget_all();
+                led_off_until_ms = ms + 1000;
+            }
+        } else {
+            boot_down = false;
+        }
+
+        // LED: on while any pad is connected; fast blink while BOOT is held.
+        if (boot_down && !boot_done) {
+            gpio_set_level(LED_GPIO, ((ms / 100) % 2) ? 0 : 1);
+        } else if ((int32_t)(led_off_until_ms - ms) > 0) {
+            gpio_set_level(LED_GPIO, 1);
+        } else {
+            gpio_set_level(LED_GPIO, pads ? 0 : 1);
+        }
 
         if (ms - last_log_ms >= 15000) {
             last_log_ms = ms;

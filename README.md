@@ -13,6 +13,20 @@ See [PLAN.md](PLAN.md) for the design, milestones and open questions, and
   single USB-C port. Attach the U.FL antenna that ships with it — Bluetooth goes through it.
 - 4× Google Stadia controllers already in Bluetooth mode, charged on a separate USB charger.
 
+## Using it
+
+- **Pair a pad:** hold Stadia + Y on the pad until its light flashes; it pairs with the bridge within a
+  few seconds (light steady). New pads get players 1–4 in the order they pair, and each pad keeps its
+  player number after that, saved in the bridge.
+- **Every day:** press a pad's Stadia button; it reconnects in about 2 s. Pads switch themselves off
+  after a while without input.
+- **PC sleep:** the bridge lets the pads sleep; pressing a pad's Stadia button wakes the PC.
+- **PC off:** the pads are let go after 10 s and the bridge stops looking for them.
+- **Forget all pads:** hold the bridge's BOOT button for 5 s (the LED blinks fast while held, then goes
+  off for a second). Then pair the pads again.
+- **LED:** on while at least one pad is connected.
+- **Battery:** Windows sees each pad's real battery level (from the pad's Battery Service).
+
 ## Build & flash (PowerShell)
 
 ESP-IDF 5.5.1 through PlatformIO (pioarduino 55.03.35). ESP-IDF refuses Git Bash, and the `pio` on
@@ -68,7 +82,8 @@ Bridge" debug interface (WinUSB). Windows caches the MS OS descriptor answer per
   waking a sleeping pad reconnects it in about 2 s; rumble reaches each player
 - PC sleep ✅ — pads are let go while the PC sleeps; pressing a pad's Stadia button wakes the PC and
   the pad reconnects
-- Next: play a game in Steam with all four; battery level, pairing button, status LED
+- **M8** battery level ✅, BOOT long-press forgets all pads, status LED
+- Next: play a game in Steam with all four pads
 
 Windows numbers XInput controllers in the order they connect (as with a real Xbox receiver); the
 bridge's fixed player per pad only decides the order when pads come on together.

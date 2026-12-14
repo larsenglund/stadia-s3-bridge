@@ -27,6 +27,17 @@ See [PLAN.md](PLAN.md) for the design, milestones and open questions, and
 - **LED:** on while at least one pad is connected.
 - **Battery:** Windows sees each pad's real battery level (from the pad's Battery Service).
 
+## Web control page
+
+`web/index.html` shows each pad (connected or asleep, battery, signal, last input) and lets you rumble or
+forget a pad, switch pairing, forget all pads, read the bridge log and update the firmware. It talks to the
+bridge over WebUSB and Web Serial, so it needs **Edge or Chrome** (not Firefox or Safari) and nothing
+installed. GitHub Actions publishes it with the matching firmware to GitHub Pages on every push to main.
+
+Local test: `pio run`, then `python tools/web_firmware.py`, then
+`python -m http.server 8765 --directory web` and open http://localhost:8765 in Edge.
+`tools/webtest/` runs the page's status parser and firmware update against a real bridge from Node.
+
 ## Build & flash (PowerShell)
 
 ESP-IDF 5.5.1 through PlatformIO (pioarduino 55.03.35). ESP-IDF refuses Git Bash, and the `pio` on

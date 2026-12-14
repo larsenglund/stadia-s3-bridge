@@ -163,8 +163,9 @@ certain part and can be tested without anyone pressing buttons.
   battery level, README, enclosure if wanted.
   Done so far: battery level from the pad's Battery Service, BOOT held 5 s forgets all pads, LED on
   while a pad is connected, README "Using it".
-- [ ] **M9 — Web control page (WebUSB).** Proposed 2026-12-14, waiting for Lars's review. See the
-  M9 section below.
+- [ ] **M9 — Web control page (WebUSB).** Approved 2026-12-14 (web page instead of a tray app; GitHub
+  Pages). Built and tested against the real bridge from Node (status, firmware update and repair);
+  still to test in Edge itself, and to publish. See the M9 section below.
 
 ## M9 — Web control page
 
@@ -211,11 +212,9 @@ localhost).
 - **Limits:** no notifications while the page is closed (e.g. low battery). The page can be installed
   as an app (PWA) in Edge to get a window and a taskbar icon, but it still only runs while open.
 
-**Hosting (Lars decides):**
-1. GitHub Pages: needs the repo public (licence check first) or a paid plan for private Pages.
-2. Self-hosting on Lars's own web server.
-3. No hosting: open from a local file or `localhost`. Works for testing, but not plug-and-play on
-   another PC.
+**Hosting:** GitHub Pages (Lars's choice, 2026-12-14). `.github/workflows/pages.yml` builds the firmware
+on every push to main and publishes `web/` with that build in `web/firmware/`, so the page always
+offers the firmware of the commit it was published from.
 
 **Done when:** on this PC, in Edge, the page shows all four pads live with battery levels, rumble test
 and forget work, and a firmware update from the page succeeds. Then the bridge is plugged into the

@@ -13,6 +13,7 @@ The request codes match src/debug_if.h. Exit code 2 means the bridge wasn't foun
 """
 
 import argparse
+import struct
 import sys
 import time
 
@@ -29,6 +30,12 @@ REQ_PATTERN = 0x12
 REQ_CONNECT = 0x13
 REQ_PAIRING = 0x14
 REQ_FORGET_ALL = 0x15
+REQ_STATUS = 0x16
+REQ_RUMBLE_TEST = 0x17
+REQ_FORGET_PAD = 0x18
+
+HOST_NAMES = ["active", "asleep", "absent"]
+PAD_STATES = ["free", "connecting", "securing", "setting up", "ready"]
 
 VENDOR_ITF_IN = 0xC1   # device-to-host | vendor | interface
 VENDOR_ITF_OUT = 0x41  # host-to-device | vendor | interface
@@ -53,6 +60,28 @@ def read_log(dev):
     return bytes(data).decode("utf-8", errors="replace")
 
 
+def read_status(dev):
+    """Parses bridge_status_t (src/debug_if.h)."""
+    data = bytes(dev.ctrl_transfer(VENDOR_ITF_IN, REQ_STATUS, 0, ITF_DEBUG, 1024, timeout=1000))
+    version, slot_size, slot_count, host, flags = struct.unpack_from("<5B", data, 0)
+    if version != 1:
+        raise SystemExit(f"status version {version} not understood by this tool")
+    uptime_ms, = struct.unpack_from("<I", data, 8)
+    firmware = data[12:36].split(b"\0")[0].decode()
+    slots = []
+    for i in range(slot_count):
+        o = 36 + i * slot_size
+        state, sflags = data[o], data[o + 1]
+        addr = ":".join(f"{b:02x}" for b in data[o + 2:o + 8])
+        rssi, battery, itvl, age = struct.unpack_from("<bBHI", data, o + 8)
+        name = data[o + 16:o + 36].split(b"\0")[0].decode(errors="replace")
+        slots.append(dict(state=PAD_STATES[state] if state < len(PAD_STATES) else state, owned=bool(sflags & 1),
+                          turned_off=bool(sflags & 2), addr=addr, rssi=rssi, battery=None if battery == 255 else battery,
+                          interval_ms=itvl / 100, input_age_s=None if age == 0xFFFFFFFF else age / 1000, name=name))
+    return dict(host=HOST_NAMES[host] if host < 3 else host, pairing=bool(flags & 1), remote_wakeup=bool(flags & 2),
+                uptime_s=uptime_ms / 1000, firmware=firmware, slots=slots)
+
+
 def command(dev, request, value=0):
     dev.ctrl_transfer(VENDOR_ITF_OUT, request, value, ITF_DEBUG, None, timeout=1000)
 
@@ -71,6 +100,11 @@ def main():
     p_pair = sub.add_parser("pairing")
     p_pair.add_argument("state", choices=["on", "off"])
     sub.add_parser("forget-all")
+    sub.add_parser("status")
+    p_rt = sub.add_parser("rumble-test")
+    p_rt.add_argument("slot", type=int, help="0..3")
+    p_fp = sub.add_parser("forget-pad")
+    p_fp.add_argument("slot", type=int, help="0..3")
     args = ap.parse_args()
 
     dev = open_bridge()
@@ -105,6 +139,20 @@ def main():
         command(dev, REQ_PAIRING, 1 if args.state == "on" else 0)
     elif args.cmd == "forget-all":
         command(dev, REQ_FORGET_ALL)
+    elif args.cmd == "status":
+        st = read_status(dev)
+        print(f"firmware {st['firmware']}, up {st['uptime_s']:.0f} s, PC {st['host']}, "
+              f"pairing {'on' if st['pairing'] else 'off'}, remote wakeup {'allowed' if st['remote_wakeup'] else '-'}")
+        for i, sl in enumerate(st["slots"]):
+            age = "-" if sl["input_age_s"] is None else f"{sl['input_age_s']:.0f} s ago"
+            bat = "?" if sl["battery"] is None else f"{sl['battery']}%"
+            print(f"  player {i + 1}: {sl['state']:<10} {sl['addr']} {sl['name'] or '':<16} battery {bat:>4} "
+                  f"rssi {sl['rssi']:>4} interval {sl['interval_ms']:.2f} ms  input {age}"
+                  f"{'  owned' if sl['owned'] else ''}{'  turned off' if sl['turned_off'] else ''}")
+    elif args.cmd == "rumble-test":
+        command(dev, REQ_RUMBLE_TEST, args.slot)
+    elif args.cmd == "forget-pad":
+        command(dev, REQ_FORGET_PAD, args.slot)
     usb.util.dispose_resources(dev)
     return 0
 

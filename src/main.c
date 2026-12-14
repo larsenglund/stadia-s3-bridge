@@ -14,6 +14,7 @@
 #include "debug_if.h"
 #include "download_mode.h"
 #include "driver/gpio.h"
+#include "bridge_version.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -35,6 +36,8 @@ static const char *TAG = "bridge";
 #define NOTIFY_REBOOT_DOWNLOAD (1u << 0)
 #define NOTIFY_FORGET_ALL (1u << 1)
 #define NOTIFY_WAKE_HOST (1u << 2)
+#define NOTIFY_FORGET_PAD (1u << 3)
+#define RUMBLE_TEST_MS 400
 
 // How long USB must stay suspended / unconfigured before the pads are let go. Short enough that pads
 // don't run down overnight, long enough to ride out a USB reset or a quick suspend.
@@ -55,6 +58,10 @@ static xinput_gamepad_t s_pad_state[PADS_MAX];
 
 // Rumble per player as Windows last set it (TinyUSB task), forwarded to the pad by the main loop.
 static volatile uint8_t s_rumble[XINPUT_MAX_PLAYERS][2];
+static volatile uint8_t s_rumble_test_mask;   // debug RUMBLE_TEST requests, picked up by the main loop
+static volatile uint8_t s_forget_mask;        // debug FORGET_PAD requests
+static volatile pads_host_t s_host_state = PADS_HOST_ACTIVE;   // as last applied
+static volatile bool s_remote_wakeup_allowed;
 
 // --- Debug interface (TinyUSB task): record, defer real work -----------------------------------------
 
@@ -78,6 +85,17 @@ static void on_debug_cmd(uint8_t request, uint16_t value)
         break;
     case DEBUG_REQ_FORGET_ALL:
         xTaskNotify(s_main_task, NOTIFY_FORGET_ALL, eSetBits);
+        break;
+    case DEBUG_REQ_RUMBLE_TEST:
+        if (value < PADS_MAX) {
+            s_rumble_test_mask |= 1u << value;
+        }
+        break;
+    case DEBUG_REQ_FORGET_PAD:
+        if (value < PADS_MAX) {
+            s_forget_mask |= 1u << value;
+            xTaskNotify(s_main_task, NOTIFY_FORGET_PAD, eSetBits);
+        }
         break;
     default:
         ESP_LOGI(TAG, "debug command 0x%02x (0x%04x) not handled", request, value);
@@ -109,8 +127,24 @@ static void on_power_off(uint8_t player)
 // --- Pad callbacks (BLE tasks) -----------------------------------------------------------------------
 
 // TinyUSB task. esp_tinyusb leaves these to the application unless its own callbacks are enabled.
+// TinyUSB task: the STATUS reply for the web page and bridge.py.
+static void fill_status(bridge_status_t *st)
+{
+    st->version = BRIDGE_STATUS_VERSION;
+    st->slot_size = sizeof(bridge_slot_status_t);
+    st->slot_count = BRIDGE_STATUS_SLOTS;
+    st->host = (uint8_t)s_host_state;
+    st->flags = (pads_pairing() ? 0x01 : 0) | (s_remote_wakeup_allowed ? 0x02 : 0);
+    st->uptime_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    strlcpy(st->firmware, BRIDGE_VERSION, sizeof(st->firmware));   // git describe at build time
+    for (uint8_t i = 0; i < BRIDGE_STATUS_SLOTS; i++) {
+        pads_get_status(i, &st->slot[i]);
+    }
+}
+
 void tud_suspend_cb(bool remote_wakeup_en)
 {
+    s_remote_wakeup_allowed = remote_wakeup_en;
     ESP_LOGI(TAG, "USB suspended (remote wakeup %s by the PC)", remote_wakeup_en ? "allowed" : "not allowed");
 }
 
@@ -183,6 +217,7 @@ static void usb_start(void)
     const xinput_callbacks_t cb = {.rumble = on_rumble, .led = on_led, .power_off = on_power_off};
     xinput_set_callbacks(&cb);
     debug_if_init(usb_desc_debug_itf(), on_debug_cmd);
+    debug_if_set_status_cb(fill_status);
 
     tinyusb_config_t usb_cfg = TINYUSB_DEFAULT_CONFIG();
     usb_desc_fill(&usb_cfg.descriptor);
@@ -227,7 +262,7 @@ void app_main(void)
     nvs_start();
     usb_start();
 
-    ESP_LOGI(TAG, "stadia-s3-bridge (%d XInput players, %s mode), reset reason: %s", XINPUT_MAX_PLAYERS,
+    ESP_LOGI(TAG, "stadia-s3-bridge %s (%d XInput players, %s mode), reset reason: %s", BRIDGE_VERSION, XINPUT_MAX_PLAYERS,
              BRIDGE_RECEIVER_MODE ? "receiver" : "wired", reset_reason_name(esp_reset_reason()));
 
     const pads_callbacks_t pcb = {.connected = on_pad_connected, .input = on_pad_input, .battery = on_pad_battery};
@@ -239,6 +274,8 @@ void app_main(void)
     uint32_t last_log_ms = 0;
     pads_host_t host_raw = PADS_HOST_ACTIVE;
     bool boot_down = false, boot_done = false, boot_armed = false;
+    uint32_t rumble_test_until[PADS_MAX] = {0};
+    bool rumble_test_on[PADS_MAX] = {0};
     uint32_t boot_since_ms = 0, led_off_until_ms = 0;
     uint32_t host_since_ms = 0;
 
@@ -252,6 +289,15 @@ void app_main(void)
         }
         if (bits & NOTIFY_FORGET_ALL) {
             pads_forget_all();
+        }
+        if (bits & NOTIFY_FORGET_PAD) {
+            const uint8_t m = s_forget_mask;
+            s_forget_mask &= ~m;
+            for (uint8_t p = 0; p < PADS_MAX; p++) {
+                if (m & (1u << p)) {
+                    pads_forget(p);
+                }
+            }
         }
         if (bits & NOTIFY_WAKE_HOST) {
             const esp_err_t err = tinyusb_remote_wakeup();
@@ -287,6 +333,7 @@ void app_main(void)
         if (raw == PADS_HOST_ACTIVE || ms - host_since_ms >= (raw == PADS_HOST_SUSPENDED ? HOST_SUSPENDED_MS
                                                                                           : HOST_ABSENT_MS)) {
             pads_set_host(raw);
+            s_host_state = raw;
         }
         const uint8_t pads = s_pad_connected_mask;
         for (uint8_t p = 0; p < XINPUT_MAX_PLAYERS; p++) {
@@ -295,8 +342,20 @@ void app_main(void)
                 have_last[p] = false;   // send the full state again when the pad comes back
             }
             xinput_set_connected(p, connected);
+            if (s_rumble_test_mask & (1u << p)) {
+                s_rumble_test_mask &= ~(1u << p);
+                rumble_test_until[p] = ms + RUMBLE_TEST_MS;
+                rumble_test_on[p] = true;
+            }
+            if (rumble_test_on[p] && (int32_t)(rumble_test_until[p] - ms) <= 0) {
+                rumble_test_on[p] = false;
+            }
             if (pads & (1u << p)) {
-                pads_rumble(p, s_rumble[p][0], s_rumble[p][1]);
+                if (rumble_test_on[p]) {
+                    pads_rumble(p, 200, 200);
+                } else {
+                    pads_rumble(p, s_rumble[p][0], s_rumble[p][1]);
+                }
             }
         }
         xinput_poll();

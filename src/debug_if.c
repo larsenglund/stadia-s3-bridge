@@ -20,6 +20,14 @@ static vprintf_like_t s_prev_vprintf;
 static uint8_t s_itf_num;
 static debug_cmd_cb_t s_cmd_cb;
 static uint8_t s_xfer[LOG_XFER_MAX];
+static debug_status_cb_t s_status_cb;
+
+_Static_assert(sizeof(bridge_status_t) <= LOG_XFER_MAX, "status fits the transfer buffer");
+
+void debug_if_set_status_cb(debug_status_cb_t cb)
+{
+    s_status_cb = cb;
+}
 
 static int log_vprintf(const char *fmt, va_list ap)
 {
@@ -82,11 +90,23 @@ bool debug_if_vendor_request(uint8_t rhport, uint8_t stage, tusb_control_request
         uint16_t len = take_log(max);
         return tud_control_xfer(rhport, request, s_xfer, len);
     }
+    case DEBUG_REQ_STATUS: {
+        if (request->bmRequestType_bit.direction != TUSB_DIR_IN || !s_status_cb) {
+            return false;
+        }
+        bridge_status_t *st = (bridge_status_t *)s_xfer;
+        memset(st, 0, sizeof(*st));
+        s_status_cb(st);
+        const uint16_t len = request->wLength < sizeof(*st) ? request->wLength : sizeof(*st);
+        return tud_control_xfer(rhport, request, s_xfer, len);
+    }
     case DEBUG_REQ_REBOOT_DOWNLOAD:
     case DEBUG_REQ_PATTERN:
     case DEBUG_REQ_CONNECT:
     case DEBUG_REQ_PAIRING:
     case DEBUG_REQ_FORGET_ALL:
+    case DEBUG_REQ_RUMBLE_TEST:
+    case DEBUG_REQ_FORGET_PAD:
         if (request->bmRequestType_bit.direction != TUSB_DIR_OUT) {
             return false;
         }

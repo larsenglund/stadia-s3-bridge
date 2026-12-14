@@ -9,6 +9,9 @@
 //   0x13 CONNECT           OUT  wValue = bitmask of players shown as connected (receiver mode)
 //   0x14 PAIRING           OUT  wValue = 1: accept new pads, 0: only reconnect bonded ones
 //   0x15 FORGET_ALL        OUT  delete all pad bonds and drop every pad
+//   0x16 STATUS            IN   bridge_status_t (below): bridge and per-pad state, for the web page
+//   0x17 RUMBLE_TEST       OUT  wValue = slot: short buzz on that pad, to find which pad is which
+//   0x18 FORGET_PAD        OUT  wValue = slot: delete that pad's bond and player number
 #pragma once
 
 #include <stdbool.h>
@@ -23,7 +26,42 @@ enum {
     DEBUG_REQ_CONNECT = 0x13,
     DEBUG_REQ_PAIRING = 0x14,
     DEBUG_REQ_FORGET_ALL = 0x15,
+    DEBUG_REQ_STATUS = 0x16,
+    DEBUG_REQ_RUMBLE_TEST = 0x17,
+    DEBUG_REQ_FORGET_PAD = 0x18,
 };
+
+// STATUS reply, little-endian, packed. web/index.html and tools/bridge.py parse this; bump
+// BRIDGE_STATUS_VERSION when the layout changes.
+#define BRIDGE_STATUS_VERSION 1
+#define BRIDGE_STATUS_SLOTS 4
+
+typedef struct __attribute__((packed)) {
+    uint8_t state;            // 0 free, 1 connecting, 2 securing, 3 setting up, 4 ready
+    uint8_t flags;            // bit0 slot has an owner pad, bit1 turned off (waiting for it to sleep)
+    uint8_t addr[6];          // pad address, MSB first as printed (owner's address if not connected)
+    int8_t rssi;              // dBm, 0 = unknown
+    uint8_t battery;          // percent, 0xFF = unknown
+    uint16_t conn_itvl_us10;  // connection interval in units of 10 us (750 = 7.5 ms), 0 = none
+    uint32_t input_age_ms;    // ms since the last input report, 0xFFFFFFFF = none
+    char name[20];            // advertised name if seen this session, NUL-padded
+} bridge_slot_status_t;
+
+typedef struct __attribute__((packed)) {
+    uint8_t version;          // BRIDGE_STATUS_VERSION
+    uint8_t slot_size;        // sizeof(bridge_slot_status_t)
+    uint8_t slot_count;       // BRIDGE_STATUS_SLOTS
+    uint8_t host;             // 0 PC active, 1 PC asleep, 2 no PC (as the bridge acts on it)
+    uint8_t flags;            // bit0 pairing on, bit1 PC allows remote wakeup
+    uint8_t reserved[3];
+    uint32_t uptime_ms;
+    char firmware[24];        // build id, NUL-padded
+    bridge_slot_status_t slot[BRIDGE_STATUS_SLOTS];
+} bridge_status_t;
+
+// Fills the STATUS reply; called on the TinyUSB task, so it must be quick and must not block.
+typedef void (*debug_status_cb_t)(bridge_status_t *out);
+void debug_if_set_status_cb(debug_status_cb_t cb);
 
 // Called on the TinyUSB task for every OUT command above. Keep it short; defer real work.
 typedef void (*debug_cmd_cb_t)(uint8_t request, uint16_t value);

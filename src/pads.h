@@ -49,5 +49,15 @@ void pads_poll(void);
 // the radio and antenna.
 void pads_scan_stats(uint32_t *devices, int8_t *best_rssi);
 
+// Whether new pads are accepted.
+bool pads_pairing(void);
+
+// Status of one slot for the debug interface's STATUS request. Quick; safe from any task.
+#include "debug_if.h"
+void pads_get_status(uint8_t slot, bridge_slot_status_t *out);
+
+// Delete one slot's pad: drop the link, its bond and its player number. Not from the TinyUSB task.
+void pads_forget(uint8_t slot);
+
 // Delete all bonds and drop every link.
 void pads_forget_all(void);

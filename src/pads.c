@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "debug_if.h"
 #include "esp_log.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
@@ -51,6 +52,17 @@ typedef struct {
     uint8_t rumble_sent[2];
     bool rumble_valid;
 } pad_t;
+
+// Per-slot details for the status request; unlike pad_t these survive a disconnect.
+typedef struct {
+    ble_addr_t addr;          // last pad in this slot
+    char name[20];            // its advertised name, if seen this session
+    uint8_t battery;          // percent, 0xFF = unknown
+    int8_t rssi;              // dBm while connected, 0 = unknown
+    uint16_t conn_itvl;       // units of 1.25 ms while connected, 0 = none
+    uint32_t last_input_ms;   // now_ms() of the last input report, 0 = none
+} slot_info_t;
+static slot_info_t s_info[PADS_MAX];
 
 typedef enum { EV_ENCRYPTED, EV_DISCONNECTED, EV_CONNECT_FAILED, EV_BATTERY_READ } ev_type_t;
 #define BATTERY_READ_MS (5u * 60u * 1000u)
@@ -143,6 +155,8 @@ static void owners_load(void)
     nvs_close(h);
 }
 
+static void owners_write(void);
+
 static void owner_save(int slot, const ble_addr_t *addr)
 {
     if (s_owner_set[slot] && ble_addr_cmp(&s_owner[slot], addr) == 0) {
@@ -156,6 +170,12 @@ static void owner_save(int slot, const ble_addr_t *addr)
     }
     s_owner[slot] = *addr;
     s_owner_set[slot] = true;
+    owners_write();
+    ESP_LOGI(TAG, "slot %d now belongs to this pad", slot);
+}
+
+static void owners_write(void)
+{
     nvs_handle_t h;
     if (nvs_open("pads", NVS_READWRITE, &h) == ESP_OK) {
         for (int i = 0; i < PADS_MAX; i++) {
@@ -170,7 +190,6 @@ static void owner_save(int slot, const ble_addr_t *addr)
         nvs_commit(h);
         nvs_close(h);
     }
-    ESP_LOGI(TAG, "slot %d now belongs to this pad", slot);
 }
 
 static void owners_clear(void)
@@ -317,6 +336,14 @@ static void handle_adv(const struct ble_gap_disc_desc *d)
     memset(p, 0, sizeof(*p));
     p->state = PAD_CONNECTING;
     p->addr = d->addr;
+    if (ble_addr_cmp(&s_info[slot].addr, &d->addr) != 0) {
+        memset(&s_info[slot], 0, sizeof(s_info[slot]));
+        s_info[slot].addr = d->addr;
+        s_info[slot].battery = 0xFF;
+    }
+    if (e->name[0]) {
+        strlcpy(s_info[slot].name, e->name, sizeof(s_info[slot].name));
+    }
     s_connecting = true;
     e->logged = false;   // log it again next time it's seen
     ESP_LOGI(TAG, "slot %d: connecting to %s '%s' (%s)", slot, addr_str(&d->addr, a), e->name,
@@ -352,6 +379,14 @@ static void scan_start(void)
 }
 
 // --- GAP events (host task) -----------------------------------------------------------------------
+
+static void report_battery(int slot, uint8_t percent)
+{
+    s_info[slot].battery = percent;
+    if (s_cb.battery) {
+        s_cb.battery((uint8_t)slot, percent);
+    }
+}
 
 static void post(ev_type_t type, int slot, int reason)
 {
@@ -433,6 +468,10 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_CONN_UPDATE:
         if (ble_gap_conn_find(event->conn_update.conn_handle, &desc) == 0) {
+            slot = slot_by_conn(event->conn_update.conn_handle);
+            if (slot >= 0) {
+                s_info[slot].conn_itvl = desc.conn_itvl;
+            }
             ESP_LOGI(TAG, "slot %d: connection interval %u.%02u ms, latency %u, timeout %u ms",
                      slot_by_conn(event->conn_update.conn_handle), desc.conn_itvl * 125 / 100,
                      desc.conn_itvl * 125 % 100, desc.conn_latency, desc.supervision_timeout * 10);
@@ -453,7 +492,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             os_mbuf_copydata(event->notify_rx.om, 0, 1, &level);
             ESP_LOGI(TAG, "slot %d: battery %u%%", slot, level);
             if (s_cb.battery) {
-                s_cb.battery((uint8_t)slot, level);
+                report_battery(slot, level);
             }
             return 0;
         }
@@ -468,6 +507,10 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         os_mbuf_copydata(event->notify_rx.om, 0, len, buf);
         if (s_cb.input) {
             s_cb.input((uint8_t)slot, buf, len);
+        }
+        s_info[slot].last_input_ms = now_ms();
+        if (s_info[slot].last_input_ms == 0) {
+            s_info[slot].last_input_ms = 1;
         }
         return 0;
     }
@@ -610,7 +653,7 @@ static void setup_battery(int slot)
         if (gatt_wait(ble_gattc_read(p->conn, c->val, on_read, NULL)) == 0 && s_read_len >= 1) {
             ESP_LOGI(TAG, "slot %d: battery %u%%", slot, s_read_buf[0]);
             if (s_cb.battery) {
-                s_cb.battery((uint8_t)slot, s_read_buf[0]);
+                report_battery(slot, s_read_buf[0]);
             }
         }
         if (c->props & BLE_GATT_CHR_PROP_NOTIFY) {
@@ -640,7 +683,7 @@ static void read_battery(int slot)
     if (gatt_wait(ble_gattc_read(p->conn, p->battery_handle, on_read, NULL)) == 0 && s_read_len >= 1) {
         ESP_LOGI(TAG, "slot %d: battery %u%%", slot, s_read_buf[0]);
         if (s_cb.battery) {
-            s_cb.battery((uint8_t)slot, s_read_buf[0]);
+            report_battery(slot, s_read_buf[0]);
         }
     }
 }
@@ -733,6 +776,8 @@ static void worker_task(void *arg)
             break;
         case EV_DISCONNECTED: {
             const bool was_ready = p->state == PAD_READY;
+            s_info[ev.slot].rssi = 0;
+            s_info[ev.slot].conn_itvl = 0;
             memset(p, 0, sizeof(*p));
             if (was_ready && s_cb.connected) {
                 s_cb.connected(ev.slot, false);
@@ -898,6 +943,16 @@ void pads_set_host(pads_host_t host)
 void pads_poll(void)
 {
     const uint32_t t = now_ms();
+    static uint32_t last_rssi_ms;
+    if (t - last_rssi_ms >= 1000) {
+        last_rssi_ms = t;
+        for (int i = 0; i < PADS_MAX; i++) {
+            int8_t rssi;
+            if (s_pads[i].state == PAD_READY && ble_gap_conn_rssi(s_pads[i].conn, &rssi) == 0) {
+                s_info[i].rssi = rssi;
+            }
+        }
+    }
     static uint32_t last_battery_ms;
     if (t - last_battery_ms >= BATTERY_READ_MS) {
         last_battery_ms = t;
@@ -933,5 +988,64 @@ void pads_forget_all(void)
     }
     ble_store_clear();
     owners_clear();
+    for (int i = 0; i < PADS_MAX; i++) {
+        memset(&s_info[i], 0, sizeof(s_info[i]));
+        s_info[i].battery = 0xFF;
+    }
     ESP_LOGI(TAG, "all bonds deleted");
+}
+
+bool pads_pairing(void)
+{
+    return s_pairing;
+}
+
+void pads_get_status(uint8_t slot, bridge_slot_status_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (slot >= PADS_MAX) {
+        return;
+    }
+    const pad_t *p = &s_pads[slot];
+    const slot_info_t *in = &s_info[slot];
+    out->state = (uint8_t)p->state;
+    out->flags = (s_owner_set[slot] ? 0x01 : 0) | (s_block[slot].active ? 0x02 : 0);
+    const ble_addr_t *a = p->state != PAD_FREE ? &p->addr : s_owner_set[slot] ? &s_owner[slot] : &in->addr;
+    for (int i = 0; i < 6; i++) {
+        out->addr[i] = a->val[5 - i];
+    }
+    const bool same = ble_addr_cmp(a, &in->addr) == 0;
+    out->battery = same ? in->battery : 0xFF;
+    out->rssi = p->state == PAD_READY ? in->rssi : 0;
+    out->conn_itvl_us10 = p->state == PAD_READY ? (uint16_t)(in->conn_itvl * 125) : 0;
+    out->input_age_ms = (same && in->last_input_ms) ? now_ms() - in->last_input_ms : 0xFFFFFFFFu;
+    if (same) {
+        memcpy(out->name, in->name, sizeof(out->name));
+    }
+}
+
+void pads_forget(uint8_t slot)
+{
+    if (slot >= PADS_MAX) {
+        return;
+    }
+    ble_addr_t addr;
+    bool have = false;
+    if (s_pads[slot].state != PAD_FREE) {
+        addr = s_pads[slot].addr;
+        have = true;
+    } else if (s_owner_set[slot]) {
+        addr = s_owner[slot];
+        have = true;
+    }
+    pads_disconnect(slot);
+    if (have) {
+        ble_store_util_delete_peer(&addr);
+    }
+    s_owner_set[slot] = false;
+    owners_write();
+    memset(&s_info[slot], 0, sizeof(s_info[slot]));
+    s_info[slot].battery = 0xFF;
+    s_block[slot].active = false;
+    ESP_LOGI(TAG, "slot %u: pad forgotten", slot);
 }

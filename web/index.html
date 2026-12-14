@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stadia S3 Bridge</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#1f6f5c">
+<style>
+  :root {
+    --bg: #f6f7f8; --card: #ffffff; --text: #1d2329; --muted: #66707a; --line: #e2e5e9;
+    --accent: #1f6f5c; --accent-soft: #e3f1ed; --warn: #a15c00; --warn-soft: #fdf1e1;
+    --bad: #b3261e; --bad-soft: #fbe9e8; --idle: #8a939c; --idle-soft: #eef0f2;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15181b; --card: #1d2125; --text: #e7eaed; --muted: #9aa3ab; --line: #2c3237;
+      --accent: #5cc3a7; --accent-soft: #1d3a33; --warn: #f0b15a; --warn-soft: #3a2d1a;
+      --bad: #f2867f; --bad-soft: #3d2120; --idle: #8a939c; --idle-soft: #262b30;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 20px 48px; }
+  header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+  h1 { font-size: 22px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .grow { flex: 1; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--text); padding: 7px 14px;
+           border-radius: 8px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
+  .pads { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .pad .top { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 2px; }
+  .pad .player { font-size: 13px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .pad .name { font-size: 17px; font-weight: 650; margin-bottom: 10px; min-height: 25px; }
+  .pill { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 99px; white-space: nowrap; }
+  .pill.ok { background: var(--accent-soft); color: var(--accent); }
+  .pill.busy { background: var(--warn-soft); color: var(--warn); }
+  .pill.idle { background: var(--idle-soft); color: var(--idle); }
+  .row { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); margin: 5px 0; }
+  .row b { color: var(--text); font-weight: 600; }
+  .battery { height: 8px; border-radius: 4px; background: var(--idle-soft); overflow: hidden; margin: 4px 0 10px; }
+  .battery > div { height: 100%; background: var(--accent); border-radius: 4px; transition: width .4s; }
+  .battery.low > div { background: var(--bad); }
+  .bars { display: inline-flex; gap: 2px; align-items: flex-end; height: 12px; vertical-align: -1px; margin-right: 5px; }
+  .bars i { width: 3px; background: var(--line); border-radius: 1px; }
+  .bars i.on { background: var(--accent); }
+  .pad .actions { display: flex; gap: 8px; margin-top: 12px; }
+  .pad .actions button { flex: 1; padding: 6px 8px; font-size: 13px; }
+  .pad.empty .name { color: var(--muted); font-weight: 500; }
+  .bridge { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 10px 26px; align-items: center; }
+  .bridge .kv { font-size: 13px; color: var(--muted); }
+  .bridge .kv b { color: var(--text); }
+  .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; user-select: none; }
+  .switch input { width: 34px; height: 20px; appearance: none; background: var(--line); border-radius: 10px; position: relative;
+                  cursor: pointer; transition: background .15s; margin: 0; }
+  .switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+                         background: #fff; transition: left .15s; }
+  .switch input:checked { background: var(--accent); }
+  .switch input:checked::after { left: 16px; }
+  details { margin-top: 18px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; max-height: 340px; overflow: auto;
+        font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+  .notice { padding: 14px 16px; border-radius: 10px; margin-bottom: 18px; font-size: 14px; }
+  .notice.warn { background: var(--warn-soft); color: var(--warn); }
+  .notice.info { background: var(--accent-soft); color: var(--accent); }
+  .hidden { display: none !important; }
+  .help { color: var(--muted); font-size: 13px; margin-top: 26px; }
+  .help li { margin: 3px 0; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Stadia S3 Bridge</h1>
+      <div class="sub" id="subtitle">Not connected</div>
+    </div>
+    <div class="grow"></div>
+    <button class="primary" id="connect">Connect to the bridge</button>
+  </header>
+
+  <div class="notice warn hidden" id="nousb">
+    This page needs WebUSB, which Microsoft Edge and Google Chrome have (Firefox and Safari don't).
+    Open it in Edge or Chrome.
+  </div>
+  <div class="notice warn hidden" id="error"></div>
+
+  <section class="pads" id="pads"></section>
+
+  <section class="card bridge" id="bridge">
+    <label class="switch"><input type="checkbox" id="pairing" disabled> Accept new pads</label>
+    <span class="kv">PC: <b id="host">–</b></span>
+    <span class="kv">Wake PC from a pad: <b id="wake">–</b></span>
+    <span class="kv">Firmware: <b id="fw">–</b></span>
+    <span class="kv">Up: <b id="uptime">–</b></span>
+    <div class="grow"></div>
+    <button class="danger" id="forgetall" disabled>Forget all pads</button>
+  </section>
+
+  <details id="logbox">
+    <summary>Bridge log</summary>
+    <pre id="log"></pre>
+  </details>
+
+  <div class="help">
+    <ul>
+      <li><b>Pair a pad:</b> hold Stadia + Y until its light flashes. With "Accept new pads" on, it pairs within a few
+        seconds and gets the first free player.</li>
+      <li><b>Wake a pad:</b> press its Stadia button. Pads switch themselves off after a while without input.</li>
+      <li><b>Rumble</b> buzzes one pad, to find which is which. <b>Forget</b> removes a pad and frees its player.</li>
+      <li>Only one program can talk to the bridge at a time: close <code>bridge.py</code> while this page is connected.</li>
+    </ul>
+  </div>
+</main>
+
+<script>
+"use strict";
+// Talks to the bridge's debug interface (src/debug_if.h) with vendor control requests over WebUSB.
+const VID = 0x303A, PID = 0x81F0, ITF = 4;
+const REQ = { LOG_READ: 0x10, PAIRING: 0x14, FORGET_ALL: 0x15, STATUS: 0x16, RUMBLE_TEST: 0x17, FORGET_PAD: 0x18 };
+const HOST = ["active", "asleep", "off / no PC"];
+const STATE = { FREE: 0, CONNECTING: 1, SECURING: 2, SETUP: 3, READY: 4 };
+
+let dev = null, busy = false, timer = null, lastStatus = null, logText = "";
+const $ = (id) => document.getElementById(id);
+
+function setup() {
+  if (!("usb" in navigator)) {
+    $("nousb").classList.remove("hidden");
+    $("connect").disabled = true;
+    renderPads(null);
+    return;
+  }
+  $("connect").onclick = async () => {
+    try {
+      const d = await navigator.usb.requestDevice({ filters: [{ vendorId: VID, productId: PID }] });
+      await open(d);
+    } catch (e) {
+      if (e.name !== "NotFoundError") showError(e);   // NotFoundError = the chooser was cancelled
+    }
+  };
+  navigator.usb.addEventListener("connect", (e) => { if (!dev) open(e.device); });
+  navigator.usb.addEventListener("disconnect", (e) => { if (e.device === dev) closed("The bridge was unplugged."); });
+  $("pairing").onchange = () => command(REQ.PAIRING, $("pairing").checked ? 1 : 0);
+  $("forgetall").onclick = () => {
+    if (confirm("Forget all pads? Each pad then has to be paired again (Stadia + Y).")) command(REQ.FORGET_ALL, 0);
+  };
+  renderPads(null);
+  // A bridge this site was allowed to use before reconnects without asking.
+  navigator.usb.getDevices().then((ds) => { const d = ds.find((x) => x.vendorId === VID && x.productId === PID); if (d) open(d); });
+}
+
+async function open(d) {
+  try {
+    await d.open();
+    if (d.configuration === null) await d.selectConfiguration(1);
+    await d.claimInterface(ITF);
+  } catch (e) {
+    showError(e, "Couldn't open the bridge. If tools/bridge.py or another tab is using it, close that and reload.");
+    try { await d.close(); } catch (_) {}
+    return;
+  }
+  dev = d;
+  hideError();
+  $("connect").classList.add("hidden");
+  $("subtitle").textContent = "Connected";
+  if (timer) clearInterval(timer);
+  timer = setInterval(tick, 300);
+  tick();
+}
+
+function closed(msg) {
+  dev = null;
+  if (timer) clearInterval(timer);
+  timer = null;
+  lastStatus = null;
+  $("connect").classList.remove("hidden");
+  $("subtitle").textContent = msg || "Not connected";
+  renderPads(null);
+  renderBridge(null);
+}
+
+async function tick() {
+  if (!dev || busy) return;
+  busy = true;
+  try {
+    const st = await readStatus();
+    lastStatus = st;
+    renderPads(st);
+    renderBridge(st);
+    if ($("logbox").open) await readLog();
+  } catch (e) {
+    if (dev && !dev.opened) closed("The bridge went away.");
+    else showError(e);
+  } finally {
+    busy = false;
+  }
+}
+
+async function readStatus() {
+  const r = await dev.controlTransferIn({ requestType: "vendor", recipient: "interface", request: REQ.STATUS, value: 0, index: ITF }, 1024);
+  if (r.status !== "ok") throw new Error("status request: " + r.status);
+  return parseStatus(r.data);
+}
+
+// bridge_status_t in src/debug_if.h, little-endian, packed.
+function parseStatus(v) {
+  const version = v.getUint8(0);
+  if (version !== 1) throw new Error(`The bridge sends status version ${version}; this page knows version 1. Reload the page or update it.`);
+  const slotSize = v.getUint8(1), slotCount = v.getUint8(2);
+  const text = (off, len) => {
+    let s = "";
+    for (let i = 0; i < len; i++) { const c = v.getUint8(off + i); if (!c) break; s += String.fromCharCode(c); }
+    return s;
+  };
+  const st = { host: v.getUint8(3), pairing: !!(v.getUint8(4) & 1), wake: !!(v.getUint8(4) & 2),
+               uptime: v.getUint32(8, true), firmware: text(12, 24), slots: [] };
+  for (let i = 0; i < slotCount; i++) {
+    const o = 36 + i * slotSize;
+    const addr = [...Array(6)].map((_, k) => v.getUint8(o + 2 + k).toString(16).padStart(2, "0")).join(":");
+    st.slots.push({
+      state: v.getUint8(o), owned: !!(v.getUint8(o + 1) & 1), turnedOff: !!(v.getUint8(o + 1) & 2), addr,
+      rssi: v.getInt8(o + 8), battery: v.getUint8(o + 9), intervalMs: v.getUint16(o + 10, true) / 100,
+      inputAge: v.getUint32(o + 12, true), name: text(o + 16, 20),
+    });
+  }
+  return st;
+}
+
+async function readLog() {
+  for (let n = 0; n < 8; n++) {
+    const r = await dev.controlTransferIn({ requestType: "vendor", recipient: "interface", request: REQ.LOG_READ, value: 0, index: ITF }, 1024);
+    if (r.status !== "ok" || !r.data.byteLength) break;
+    logText += new TextDecoder().decode(r.data);
+  }
+  if (logText.length > 200000) logText = logText.slice(-150000);
+  const pre = $("log"), atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
+  pre.textContent = logText;
+  if (atEnd) pre.scrollTop = pre.scrollHeight;
+}
+
+async function command(request, value) {
+  if (!dev) return;
+  try {
+    await dev.controlTransferOut({ requestType: "vendor", recipient: "interface", request, value, index: ITF });
+    setTimeout(tick, 150);
+  } catch (e) { showError(e); }
+}
+
+function padName(s) {
+  if (s.name) return s.name;
+  if (s.state === STATE.FREE && !s.owned) return "No pad";
+  return "Stadia …-" + s.addr.slice(-5).replace(":", "");
+}
+
+function ago(ms) {
+  if (ms === 0xFFFFFFFF) return "–";
+  if (ms < 1500) return "now";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return s + " s ago";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  return Math.round(s / 3600) + " h ago";
+}
+
+function bars(rssi) {
+  const n = rssi === 0 ? 0 : rssi > -60 ? 4 : rssi > -70 ? 3 : rssi > -80 ? 2 : 1;
+  return `<span class="bars">${[4, 7, 10, 13].map((h, i) => `<i style="height:${h}px" class="${i < n ? "on" : ""}"></i>`).join("")}</span>`;
+}
+
+function renderPads(st) {
+  const host = $("pads");
+  const slots = st ? st.slots : [...Array(4)].map(() => null);
+  host.innerHTML = slots.map((s, i) => {
+    if (!s) {
+      return `<div class="card pad empty"><div class="top"><span class="player">Player ${i + 1}</span><span class="pill idle">–</span></div>
+              <div class="name">–</div><div class="row"><span>Battery</span><b>–</b></div><div class="battery"><div style="width:0"></div></div>
+              <div class="row"><span>Signal</span><b>–</b></div><div class="row"><span>Last input</span><b>–</b></div>
+              <div class="actions"><button disabled>Rumble</button><button disabled>Forget</button></div></div>`;
+    }
+    const ready = s.state === STATE.READY;
+    const pill = ready ? ["ok", "Connected"]
+      : s.state !== STATE.FREE ? ["busy", "Connecting…"]
+      : s.turnedOff ? ["idle", "Turning off"]
+      : s.owned ? ["idle", "Asleep"] : ["idle", "Empty"];
+    const bat = s.battery === 255 ? null : s.battery;
+    const empty = s.state === STATE.FREE && !s.owned;
+    return `<div class="card pad${empty ? " empty" : ""}">
+      <div class="top"><span class="player">Player ${i + 1}</span><span class="pill ${pill[0]}">${pill[1]}</span></div>
+      <div class="name" title="${s.addr}">${escapeHtml(padName(s))}</div>
+      <div class="row"><span>Battery</span><b>${bat === null ? "–" : bat + "%"}</b></div>
+      <div class="battery${bat !== null && bat <= 15 ? " low" : ""}"><div style="width:${bat === null ? 0 : bat}%"></div></div>
+      <div class="row"><span>Signal</span><b>${ready ? bars(s.rssi) + s.rssi + " dBm" : "–"}</b></div>
+      <div class="row"><span>Last input</span><b>${ago(s.inputAge)}</b></div>
+      ${ready ? `<div class="row"><span>Interval</span><b>${s.intervalMs.toFixed(2)} ms</b></div>` : ""}
+      <div class="actions">
+        <button data-act="rumble" data-slot="${i}" ${ready ? "" : "disabled"}>Rumble</button>
+        <button class="danger" data-act="forget" data-slot="${i}" ${empty ? "disabled" : ""}>Forget</button>
+      </div></div>`;
+  }).join("");
+  host.querySelectorAll("button[data-act]").forEach((b) => {
+    const slot = +b.dataset.slot;
+    b.onclick = () => {
+      if (b.dataset.act === "rumble") command(REQ.RUMBLE_TEST, slot);
+      else if (confirm(`Forget the pad on player ${slot + 1}? It has to be paired again (Stadia + Y) to use it.`)) command(REQ.FORGET_PAD, slot);
+    };
+  });
+}
+
+function renderBridge(st) {
+  $("pairing").disabled = !st;
+  $("forgetall").disabled = !st;
+  if (!st) { ["host", "wake", "fw", "uptime"].forEach((id) => ($(id).textContent = "–")); return; }
+  if (document.activeElement !== $("pairing")) $("pairing").checked = st.pairing;
+  $("host").textContent = HOST[st.host] || st.host;
+  $("wake").textContent = st.wake ? "allowed" : "seen after the PC first sleeps";
+  $("fw").textContent = st.firmware || "–";
+  const m = Math.floor(st.uptime / 60000);
+  $("uptime").textContent = m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min";
+  const n = st.slots.filter((s) => s.state === STATE.READY).length;
+  $("subtitle").textContent = `Connected · ${n} of ${st.slots.length} pads on`;
+}
+
+function escapeHtml(s) { return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+function showError(e, hint) { const el = $("error"); el.textContent = (hint ? hint + " " : "") + "(" + (e.message || e) + ")"; el.classList.remove("hidden"); }
+function hideError() { $("error").classList.add("hidden"); }
+
+setup();
+</script>
+</body>
+</html>

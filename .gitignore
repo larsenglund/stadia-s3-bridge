@@ -4,6 +4,7 @@
 *.elf
 *.map
 secrets.h
+src/bridge_version.h
 
 # ESP-IDF generated
 sdkconfig.esp32s3

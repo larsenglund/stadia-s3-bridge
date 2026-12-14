@@ -43,6 +43,7 @@ typedef enum { PAD_FREE = 0, PAD_CONNECTING, PAD_SECURING, PAD_SETUP, PAD_READY 
 // A pad that connects but never finishes encryption (seen once: no ENC_CHANGE at all, link kept up) or
 // setup would hold its slot forever. Past these limits the link is dropped and the pad reconnects.
 #define PAD_CONN_ITVL 6              // connection interval, units of 1.25 ms: 7.5 ms, BLE's shortest
+#define PAD_CONN_ITVL_MAX 12         // 15 ms: the slowest fast_link() accepts
 #define SECURING_TIMEOUT_MS 5000    // normally ~0.1-1.2 s
 #define SETUP_TIMEOUT_MS 30000      // normally up to ~16 s: pads are set up one at a time
 
@@ -355,20 +356,9 @@ static void handle_adv(const struct ble_gap_disc_desc *d)
     e->logged = false;   // log it again next time it's seen
     ESP_LOGI(TAG, "slot %d: connecting to %s '%s' (%s)", slot, addr_str(&d->addr, a), e->name,
              bonded ? "bonded" : "new");
-    // Ask for the pad's own preference (7.5 ms, no latency, 4 s timeout) from the start. With NULL, NimBLE
-    // connects at 30-50 ms and the link only gets faster if the pad asks for an update afterwards; on one
-    // boot none did, and the sticks lagged, stuttered and could stay off-centre after release.
-    static const struct ble_gap_conn_params conn_params = {
-        .scan_itvl = 0x0030,            // 30 ms
-        .scan_window = 0x0030,
-        .itvl_min = PAD_CONN_ITVL,
-        .itvl_max = PAD_CONN_ITVL,
-        .latency = 0,
-        .supervision_timeout = 400,     // 4 s (units of 10 ms)
-        .min_ce_len = 0,
-        .max_ce_len = 0,
-    };
-    int rc = ble_gap_connect(s_own_addr_type, &d->addr, 10000, &conn_params, gap_event, (void *)(intptr_t)slot);
+    // Connect at NimBLE's default interval (30-50 ms): asking for 7.5 ms here made pads that connected while
+    // others were busy never finish encryption. fast_link() speeds the link up once the pad is set up.
+    int rc = ble_gap_connect(s_own_addr_type, &d->addr, 10000, NULL, gap_event, (void *)(intptr_t)slot);
     if (rc != 0) {
         ESP_LOGW(TAG, "ble_gap_connect failed: %d", rc);
         p->state = PAD_FREE;
@@ -444,10 +434,6 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         s_pads[arg_slot].state_since_ms = now_ms();
         if (ble_gap_conn_find(event->connect.conn_handle, &desc) == 0) {
             s_info[arg_slot].conn_itvl = desc.conn_itvl;
-            if (desc.conn_itvl != PAD_CONN_ITVL) {
-                ESP_LOGW(TAG, "slot %d: connected at %u.%02u ms, not 7.5 ms", arg_slot, desc.conn_itvl * 125 / 100,
-                         desc.conn_itvl * 125 % 100);
-            }
         }
         s_pads[arg_slot].state = PAD_SECURING;
         ESP_LOGI(TAG, "slot %d: connected (conn %u), starting encryption", arg_slot, event->connect.conn_handle);
@@ -500,7 +486,22 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         }
         return 0;
 
+    case BLE_GAP_EVENT_CONN_UPDATE_REQ:
+    case BLE_GAP_EVENT_L2CAP_UPDATE_REQ:
+        // A pad asking for its own interval: accepted as asked (a pad that asked once got 7.5 ms, below the
+        // 13.75 ms the controller allows the bridge). Pads rarely ask; logged to see when they do.
+        ESP_LOGI(TAG, "slot %d: pad asks for %u-%u x1.25 ms, latency %u, timeout %u ms (%s)",
+                 slot_by_conn(event->conn_update_req.conn_handle), event->conn_update_req.peer_params->itvl_min,
+                 event->conn_update_req.peer_params->itvl_max, event->conn_update_req.peer_params->latency,
+                 event->conn_update_req.peer_params->supervision_timeout * 10,
+                 event->type == BLE_GAP_EVENT_CONN_UPDATE_REQ ? "LL" : "L2CAP");
+        return 0;
+
     case BLE_GAP_EVENT_CONN_UPDATE:
+        if (event->conn_update.status != 0) {
+            ESP_LOGW(TAG, "slot %d: connection update failed, status %d", slot_by_conn(event->conn_update.conn_handle),
+                     event->conn_update.status);
+        }
         if (ble_gap_conn_find(event->conn_update.conn_handle, &desc) == 0) {
             slot = slot_by_conn(event->conn_update.conn_handle);
             if (slot >= 0) {
@@ -787,6 +788,44 @@ static int setup_pad(int slot)
     return 0;
 }
 
+// The pads ask for 7.5 ms themselves after connecting, but not always (on one boot none did, and a stick
+// lagged, stuttered and stayed off-centre after release at 45-50 ms). So the bridge asks too, once a pad is
+// set up. This ESP32-S3 controller refuses LE Connection Update (HCI 0x12, invalid parameters) unless the
+// minimum and maximum interval are equal, and refuses anything under 13.75 ms (measured with four links;
+// CONFIG_BT_CTRL_CE_LENGTH_TYPE_CE with 1.25 ms CE lengths made no difference). A pad's own request for
+// 7.5 ms is still accepted. So: try exact intervals from 7.5 ms upwards and keep the first it accepts.
+static void fast_link(int slot)
+{
+    struct ble_gap_conn_desc desc;
+    if (ble_gap_conn_find(s_pads[slot].conn, &desc) != 0 || desc.conn_itvl <= PAD_CONN_ITVL_MAX) {
+        return;
+    }
+    for (uint16_t itvl = PAD_CONN_ITVL; itvl <= PAD_CONN_ITVL_MAX; itvl++) {
+        const struct ble_gap_upd_params params = {
+            .itvl_min = itvl,
+            .itvl_max = itvl,
+            .latency = 0,
+            .supervision_timeout = 400,   // 4 s (units of 10 ms), as the pads ask for
+            .min_ce_len = 0,
+            .max_ce_len = 0,
+        };
+        const int rc = ble_gap_update_params(s_pads[slot].conn, &params);
+        if (rc == 0) {
+            ESP_LOGI(TAG, "slot %d: at %u.%02u ms, asking for %u.%02u ms", slot, desc.conn_itvl * 125 / 100,
+                     desc.conn_itvl * 125 % 100, itvl * 125 / 100, itvl * 125 % 100);
+            return;
+        }
+        if (rc != BLE_HS_HCI_ERR(BLE_ERR_INV_HCI_CMD_PARMS)) {
+            if (rc != BLE_HS_EALREADY) {   // EALREADY: the update asked for 2 s ago is still under way
+                ESP_LOGW(TAG, "slot %d: connection update failed: %d", slot, rc);   // retried on the next poll
+            }
+            return;
+        }
+    }
+    ESP_LOGW(TAG, "slot %d: no interval up to %u.%02u ms accepted", slot, PAD_CONN_ITVL_MAX * 125 / 100,
+             PAD_CONN_ITVL_MAX * 125 % 100);
+}
+
 static void worker_task(void *arg)
 {
     for (;;) {
@@ -801,6 +840,7 @@ static void worker_task(void *arg)
                 p->state = PAD_READY;
                 owner_save(ev.slot, &p->addr);
                 ESP_LOGI(TAG, "slot %d: ready", ev.slot);
+                fast_link(ev.slot);
                 if (s_cb.connected) {
                     s_cb.connected(ev.slot, true);
                 }
@@ -1005,6 +1045,9 @@ void pads_poll(void)
             scan_start();
         }
         for (int i = 0; i < PADS_MAX; i++) {
+            if (s_pads[i].state == PAD_READY) {
+                fast_link(i);   // retry until the controller accepts (it refused while other links were busy)
+            }
             const pad_state_t st = s_pads[i].state;
             const uint32_t limit = st == PAD_SECURING ? SECURING_TIMEOUT_MS : st == PAD_SETUP ? SETUP_TIMEOUT_MS : 0;
             if (limit && t - s_pads[i].state_since_ms > limit) {

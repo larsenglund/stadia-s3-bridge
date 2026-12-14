@@ -57,7 +57,15 @@ Bluepad32 sends the same report over BLE (`STADIA_RUMBLE_REPORT_ID 0x05`, two `u
   (0x1812) is **not** in the advertisement or scan response, so the bridge matches on the name or the
   gamepad appearance, and it must merge the scan response (name) with the advertisement per address.
 - "Just works" pairing with LE Secure Connections and bonding succeeds; key size 16.
-- The pad asks for a 7.5 ms connection interval, latency 0, supervision timeout 4 s.
+- The pad sometimes asks for a 7.5 ms connection interval, latency 0, supervision timeout 4 s, right after
+  connecting, but not reliably: on some boots no pad asked and the links stayed at NimBLE's default 41-50 ms,
+  where the sticks lagged, stuttered and once stayed off-centre after release.
+- The bridge therefore asks itself once a pad is set up. The ESP32-S3 controller (ESP-IDF 5.5.1) refuses
+  LE Connection Update with HCI 0x12 unless the minimum and maximum interval are equal, and refuses anything
+  under 13.75 ms with four links up. `CONFIG_BT_CTRL_CE_LENGTH_TYPE_CE` with 1.25 ms CE lengths didn't
+  change that. A pad's own request for 7.5 ms was still accepted. Result: 13.75 ms per pad (avg ~7 ms wait).
+- Asking for 7.5 ms in the connect parameters gave fast links, but pads connecting while others were busy
+  then never finished encryption, so the bridge connects at the default and speeds up afterwards.
 - HID service: input report 3 at a notify characteristic (props 0x12), output report 5 (rumble) at a
   write characteristic (props 0x0a, write with response). The Report Map (182 bytes) has the same layout
   as over USB.

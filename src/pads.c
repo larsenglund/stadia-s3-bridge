@@ -2,6 +2,7 @@
 
 #include "pads.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -60,6 +61,22 @@ static volatile bool s_synced;
 static volatile bool s_pairing = true;
 static volatile bool s_connecting;
 static QueueHandle_t s_events;
+
+// Pads Windows asked to turn off. Dropping the link isn't enough: the pad just advertises again. So the
+// bridge ignores a blocked pad while it keeps advertising, and lets it back in once it has been quiet
+// (asleep) and then advertises again (someone pressed its button).
+#define QUIET_MS 3000
+typedef struct {
+    bool active, quiet_logged;
+    ble_addr_t addr;
+    uint32_t since_ms, last_seen_ms;
+} block_t;
+static block_t s_block[PADS_MAX];
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+}
 static volatile uint32_t s_adv_devices;
 static volatile int8_t s_adv_best_rssi = -128;
 
@@ -170,6 +187,20 @@ static void handle_adv(const struct ble_gap_disc_desc *d)
             e->name[n] = 0;
         }
     }
+    for (int i = 0; i < PADS_MAX; i++) {
+        block_t *b = &s_block[i];
+        if (b->active && ble_addr_cmp(&b->addr, &d->addr) == 0) {
+            const uint32_t t = now_ms();
+            if (t - b->last_seen_ms > QUIET_MS) {
+                ESP_LOGI(TAG, "turned-off pad advertises again after %" PRIu32 " s quiet: letting it reconnect",
+                         (t - b->last_seen_ms) / 1000);
+                b->active = false;
+                break;
+            }
+            b->last_seen_ms = t;
+            return;
+        }
+    }
     const bool bonded = is_bonded(&d->addr);
     const bool stadia = strncmp(e->name, "Stadia", 6) == 0 || (e->hid && e->gamepad);
     const bool interesting = e->hid || e->gamepad || bonded || dir || stadia;
@@ -271,7 +302,11 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         if (event->enc_change.status == 0 && ble_gap_conn_find(event->enc_change.conn_handle, &desc) == 0) {
             ESP_LOGI(TAG, "slot %d: encrypted, bonded %d, key size %u", slot, desc.sec_state.bonded,
                      desc.sec_state.key_size);
-            post(EV_ENCRYPTED, slot, 0);
+            // A bonded pad also asks for encryption itself, so this can come twice: set up once.
+            if (s_pads[slot].state == PAD_SECURING) {
+                s_pads[slot].state = PAD_SETUP;
+                post(EV_ENCRYPTED, slot, 0);
+            }
         } else {
             ESP_LOGW(TAG, "slot %d: encryption failed, status %d", slot, event->enc_change.status);
             ble_gap_terminate(event->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
@@ -514,7 +549,6 @@ static void worker_task(void *arg)
         pad_t *p = &s_pads[ev.slot];
         switch (ev.type) {
         case EV_ENCRYPTED:
-            p->state = PAD_SETUP;
             if (setup_pad(ev.slot) == 0) {
                 p->state = PAD_READY;
                 ESP_LOGI(TAG, "slot %d: ready", ev.slot);
@@ -633,6 +667,33 @@ void pads_disconnect(uint8_t slot)
 {
     if (slot < PADS_MAX && s_pads[slot].state != PAD_FREE && s_pads[slot].state != PAD_CONNECTING) {
         ble_gap_terminate(s_pads[slot].conn, BLE_ERR_REM_USER_CONN_TERM);
+    }
+}
+
+void pads_power_off(uint8_t slot)
+{
+    if (slot >= PADS_MAX || s_pads[slot].state == PAD_FREE || s_pads[slot].state == PAD_CONNECTING) {
+        return;
+    }
+    block_t *b = &s_block[slot];
+    b->active = true;
+    b->quiet_logged = false;
+    b->addr = s_pads[slot].addr;
+    b->since_ms = b->last_seen_ms = now_ms();
+    ESP_LOGI(TAG, "slot %u: turned off, ignoring the pad until it goes quiet", slot);
+    pads_disconnect(slot);
+}
+
+void pads_poll(void)
+{
+    const uint32_t t = now_ms();
+    for (int i = 0; i < PADS_MAX; i++) {
+        block_t *b = &s_block[i];
+        if (b->active && !b->quiet_logged && t - b->last_seen_ms > QUIET_MS) {
+            b->quiet_logged = true;
+            ESP_LOGI(TAG, "turned-off pad went quiet; it advertised for %" PRIu32 " s after the link dropped",
+                     (b->last_seen_ms - b->since_ms) / 1000);
+        }
     }
 }
 

@@ -223,7 +223,7 @@ void app_main(void)
             s_power_off_mask &= ~power_off;
             for (uint8_t p = 0; p < PADS_MAX; p++) {
                 if (power_off & (1u << p)) {
-                    pads_disconnect(p);
+                    pads_power_off(p);
                 }
             }
         }
@@ -241,6 +241,7 @@ void app_main(void)
             }
         }
         xinput_poll();
+        pads_poll();
 
         for (uint8_t p = 0; p < XINPUT_MAX_PLAYERS; p++) {
             if (!xinput_ready(p)) {

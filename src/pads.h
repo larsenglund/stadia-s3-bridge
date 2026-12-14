@@ -26,8 +26,15 @@ void pads_set_pairing(bool on);
 // Rumble, 0..255 per motor (strong = left/low-frequency). Safe from any task; does not block.
 void pads_rumble(uint8_t slot, uint8_t strong, uint8_t weak);
 
-// Drop the link to a pad (Windows asked to turn it off).
+// Drop the link to a pad. It will usually reconnect at once.
 void pads_disconnect(uint8_t slot);
+
+// Windows asked to turn the pad off: drop the link and don't reconnect while the pad keeps
+// advertising; once it has gone quiet (asleep) and advertises again, it is welcome back.
+void pads_power_off(uint8_t slot);
+
+// Housekeeping; call about once a second or more often from any task.
+void pads_poll(void);
 
 // Scan statistics since boot: advertising devices heard (any kind) and the strongest RSSI, to check
 // the radio and antenna.

@@ -67,3 +67,7 @@ Bluepad32 sends the same report over BLE (`STADIA_RUMBLE_REPORT_ID 0x05`, two `u
   0x10 Stadia, 0x20 Menu, 0x40 Options, 0x80 R3; byte 2 0x01 L3, 0x02 R1, 0x04 L1, 0x08 Y, 0x10 X,
   0x20 B, 0x40 A. Capture (0x01) and Assistant (0x02) have no Xbox 360 counterpart.
 - Rumble: output report 5 written as `00 LL 00 RR` makes the pad rumble.
+- When the link drops (bridge rebooted, or the bridge disconnects it), the pad advertises connectable for
+  about **97 s** (measured once) and then goes quiet (sleeps). A bonded pad reconnects in about 1–2 s
+  with the stored keys; the bond survives a bridge reboot (NVS).
+- A bonded pad also asks for encryption itself, so the central sees two encryption-change events.

@@ -4,6 +4,8 @@ ESP32-S3 firmware that hosts up to four **Google Stadia controllers** over Bluet
 presents them to a Windows PC over **USB** as game controllers, so the controllers work
 without the PC's own Bluetooth stack, reconnect on their own, and keep rumble.
 
+**Control page:** https://larsenglund.github.io/stadia-s3-bridge/ (Edge or Chrome, with the bridge plugged in).
+
 See [PLAN.md](PLAN.md) for the design, milestones and open questions, and
 [docs/stadia-hid.md](docs/stadia-hid.md) for the controller's report format.
 
@@ -100,3 +102,10 @@ Windows numbers XInput controllers in the order they connect (as with a real Xbo
 bridge's fixed player per pad only decides the order when pads come on together.
   The Stadia button is the Xbox Guide button, so it opens Xbox Game Bar or the Steam overlay, as on an
   Xbox pad (Windows Settings → Gaming → Xbox Game Bar can turn that off).
+
+## Licence
+
+MIT (see LICENSE). `web/vendor/esptool-js/` is esptool-js by Espressif (Apache-2.0), which bundles pako
+(MIT); their licences are in that folder. Button bits follow SDL's Stadia driver (zlib licence), and the
+Xbox 360 wireless-receiver messages follow published captures and the Linux xpad driver; no code from
+them is included.

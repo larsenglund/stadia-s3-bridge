@@ -16,6 +16,7 @@
 #include "driver/gpio.h"
 #include "bridge_version.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -37,6 +38,7 @@ static const char *TAG = "bridge";
 #define NOTIFY_FORGET_ALL (1u << 1)
 #define NOTIFY_WAKE_HOST (1u << 2)
 #define NOTIFY_FORGET_PAD (1u << 3)
+#define NOTIFY_INPUT (1u << 4)       // a pad sent input: forward it to USB now
 #define RUMBLE_TEST_MS 400
 
 // How long USB must stay suspended / unconfigured before the pads are let go. Short enough that pads
@@ -55,6 +57,7 @@ static volatile uint8_t s_power_off_mask;   // players Windows asked to turn off
 // Latest state per pad, written by the BLE host task, read by the main loop.
 static portMUX_TYPE s_pad_lock = portMUX_INITIALIZER_UNLOCKED;
 static xinput_gamepad_t s_pad_state[PADS_MAX];
+static int64_t s_pad_state_us[PADS_MAX];   // when s_pad_state last changed (esp_timer), for the latency log
 
 // Rumble per player as Windows last set it (TinyUSB task), forwarded to the pad by the main loop.
 static volatile uint8_t s_rumble[XINPUT_MAX_PLAYERS][2];
@@ -190,9 +193,19 @@ static void on_pad_input(uint8_t slot, const uint8_t *report, uint16_t len)
     if (!stadia_to_xinput(report, len, false, &pad)) {
         return;
     }
+    const int64_t now = esp_timer_get_time();
+    bool changed;
     portENTER_CRITICAL(&s_pad_lock);
-    s_pad_state[slot] = pad;
+    changed = memcmp(&s_pad_state[slot], &pad, sizeof(pad)) != 0;
+    if (changed) {
+        s_pad_state[slot] = pad;
+        s_pad_state_us[slot] = now;
+    }
     portEXIT_CRITICAL(&s_pad_lock);
+    if (changed) {
+        // Wake the main loop instead of letting it find the change on its next 2 ms round.
+        xTaskNotify(s_main_task, NOTIFY_INPUT, eSetBits);
+    }
 }
 
 // --- Startup -----------------------------------------------------------------------------------------
@@ -271,6 +284,9 @@ void app_main(void)
     xinput_gamepad_t last[XINPUT_MAX_PLAYERS];
     bool have_last[XINPUT_MAX_PLAYERS] = {0};
     uint32_t sent[XINPUT_MAX_PLAYERS] = {0};
+    // Pad input arriving -> report handed to USB, over the last status-log period.
+    int64_t lat_sum_us = 0, lat_max_us = 0;
+    uint32_t lat_count = 0;
     uint32_t last_log_ms = 0;
     pads_host_t host_raw = PADS_HOST_ACTIVE;
     bool boot_down = false, boot_done = false, boot_armed = false;
@@ -368,9 +384,11 @@ void app_main(void)
             }
             xinput_gamepad_t pad;
             memset(&pad, 0, sizeof(pad));
+            int64_t pad_us = 0;
             if (pads & (1u << p)) {
                 portENTER_CRITICAL(&s_pad_lock);
                 pad = s_pad_state[p];
+                pad_us = s_pad_state_us[p];
                 portEXIT_CRITICAL(&s_pad_lock);
             } else if (s_pattern_mask & (1u << p)) {
                 test_pattern(p, ms, &pad);
@@ -382,6 +400,14 @@ void app_main(void)
                 last[p] = pad;
                 have_last[p] = true;
                 sent[p]++;
+                if (pad_us) {
+                    const int64_t lat = esp_timer_get_time() - pad_us;
+                    lat_sum_us += lat;
+                    lat_count++;
+                    if (lat > lat_max_us) {
+                        lat_max_us = lat;
+                    }
+                }
             }
         }
 
@@ -422,6 +448,12 @@ void app_main(void)
             ESP_LOGI(TAG, "pads 0x%x, reports sent %" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32
                      ", BLE devices heard %" PRIu32 " (best RSSI %d dBm)", pads, sent[0], sent[1], sent[2], sent[3],
                      heard, rssi);
+            if (lat_count) {
+                ESP_LOGI(TAG, "input -> USB: %" PRIu32 " reports, avg %" PRId64 " us, max %" PRId64 " us", lat_count,
+                         lat_sum_us / lat_count, lat_max_us);
+                lat_sum_us = lat_max_us = 0;
+                lat_count = 0;
+            }
         }
     }
 }

@@ -66,6 +66,11 @@ Bridge" debug interface (WinUSB). Windows caches the MS OS descriptor answer per
   sticks and triggers; rumble from Windows reaches the pad
 - **M7** four pads (in progress) — all four paired, each with a fixed player number saved in the bridge;
   waking a sleeping pad reconnects it in about 2 s; rumble reaches each player
-- Next: play a game in Steam with all four; idle behaviour, PC sleep, connection tuning
+- PC sleep ✅ — pads are let go while the PC sleeps; pressing a pad's Stadia button wakes the PC and
+  the pad reconnects
+- Next: play a game in Steam with all four; battery level, pairing button, status LED
+
+Windows numbers XInput controllers in the order they connect (as with a real Xbox receiver); the
+bridge's fixed player per pad only decides the order when pads come on together.
   The Stadia button is the Xbox Guide button, so it opens Xbox Game Bar or the Steam overlay, as on an
   Xbox pad (Windows Settings → Gaming → Xbox Game Bar can turn that off).

@@ -154,8 +154,11 @@ certain part and can be tested without anyone pressing buttons.
   each player); fixed player per pad in NVS; bonded pads reconnect ~1–2 s after waking or after a
   bridge reboot; the scan restarts when it ends by itself (it did, reason 29 = preempted, while a pad
   was being set up). After losing the link a pad advertises ~97 s, then sleeps.
-  Still to do: whether pads sleep after idle time while connected, PC sleep/off, interval tuning,
-  latency, a game in Steam with four players.
+  PC sleep ✅ (tested once): 5 s after USB suspends the pads are let go and sleep; pressing a pad's
+  Stadia button 3 minutes later reconnected it in 1.7 s, the bridge sent USB remote wakeup, and the
+  PC woke (USB resumed 3.4 s later). Windows arms "Stadia S3 Bridge" for wake by default.
+  Still to do: measure the pads' own idle timeout (pads 1–3 slept after ~10 min idle while connected),
+  PC fully off with USB power on, interval tuning, latency, a game in Steam with four players.
 - [ ] **M8 — Polish.** Pairing UX (accept new pads; long-press BOOT = forget all), status LED,
   battery level, README, enclosure if wanted.
 

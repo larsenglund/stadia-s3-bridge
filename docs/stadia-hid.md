@@ -49,3 +49,21 @@ Bluepad32 sends the same report over BLE (`STADIA_RUMBLE_REPORT_ID 0x05`, two `u
 ## Behaviour seen
 
 - Over USB the controller sends input reports only when something changes (2 s idle produced none).
+
+## Over Bluetooth LE (seen by the bridge, M5)
+
+- In pairing mode (Stadia + Y) the pad advertises connectable as `Stadia<4 chars>-<last 4 hex of address>`,
+  e.g. `StadiaWJXS-ac37`, with appearance 0x03C4 (gamepad) and a public address. The HID service UUID
+  (0x1812) is **not** in the advertisement or scan response, so the bridge matches on the name or the
+  gamepad appearance, and it must merge the scan response (name) with the advertisement per address.
+- "Just works" pairing with LE Secure Connections and bonding succeeds; key size 16.
+- The pad asks for a 7.5 ms connection interval, latency 0, supervision timeout 4 s.
+- HID service: input report 3 at a notify characteristic (props 0x12), output report 5 (rumble) at a
+  write characteristic (props 0x0a, write with response). The Report Map (182 bytes) has the same layout
+  as over USB.
+- Notifications carry the 10 report bytes **without** the report ID: hat, buttons ×2, LX, LY, RX, RY,
+  LT, RT, consumer byte. As over USB, reports are sent only on change.
+- Button bits as SDL's driver (verified in Windows through the bridge): byte 1 (after the hat)
+  0x10 Stadia, 0x20 Menu, 0x40 Options, 0x80 R3; byte 2 0x01 L3, 0x02 R1, 0x04 L1, 0x08 Y, 0x10 X,
+  0x20 B, 0x40 A. Capture (0x01) and Assistant (0x02) have no Xbox 360 counterpart.
+- Rumble: output report 5 written as `00 LL 00 RR` makes the pad rumble.

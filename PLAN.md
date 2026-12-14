@@ -133,13 +133,18 @@ certain part and can be tested without anyone pressing buttons.
   debug interface fit the endpoint budget. In receiver mode XInput reports four gamepads (subtype 1,
   flags FFB | wireless | voice | PMD), slots appear and disappear with `bridge.py connect`, rumble
   reaches each player, and XInputPowerOffController on a slot reaches the firmware as a power-off.
-- [ ] **M5 — BLE: one pad.** NimBLE + our own HID-over-GATT client (Decision 2): pair and bond one
+- [x] **M5 — BLE: one pad.** NimBLE + our own HID-over-GATT client (Decision 2): pair and bond one
   Stadia, log its Report Map (compare with docs/stadia-hid.md) and reports, send rumble.
   *Lars:* hold Stadia + Y to pair. Built so far: central with scan → connect → encrypt/bond → HID
   discovery → subscribe to report 3 → rumble via report 5, bonds in NVS, `bridge.py pairing/forget-all`.
   The scan works on the board (45 devices heard in 15 s, so the radio and antenna path are fine).
   M6's bridging (pad slot i → player i, presence follows the link, rumble forwarded) is already
   wired in, so the pairing test covers M5 and most of M6.
+  ✅ A real pad (`StadiaWJXS-ac37`) paired and bonded on the first try, its Report Map matches USB,
+  every button, stick and trigger reached Windows as player 1, and rumble from Windows reached the pad.
+  Fix needed on the way: the pad's name is in the scan response and the HID UUID isn't advertised at
+  all, so adverts and scan responses are merged per address and the controller's duplicate filter is
+  off (it dropped the scan response). Details in docs/stadia-hid.md.
 - [ ] **M6 — Bridge one pad.** Stadia → XInput slot, rumble back, neutral on disconnect.
   *Done when:* a game in Steam plays and rumbles with one pad.
 - [ ] **M7 — Four pads and power behaviour.** Raise NimBLE connections to 4+, stable pad ↔ slot mapping,

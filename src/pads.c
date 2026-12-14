@@ -113,38 +113,75 @@ static bool already_connected(const ble_addr_t *addr)
 
 // --- Scanning ------------------------------------------------------------------------------------
 
+// Advertisers seen recently. A pad splits its data between the advertisement (connectable, flags,
+// maybe the HID UUID) and the scan response (often the name), so both are merged per address before
+// deciding. Entries are reused round-robin.
+#define SEEN_MAX 32
+typedef struct {
+    ble_addr_t addr;
+    bool used, connectable, hid, gamepad, logged;
+    char name[24];
+} seen_t;
+static seen_t s_seen[SEEN_MAX];
+static int s_seen_next;
+
+static seen_t *seen_get(const ble_addr_t *addr, bool *is_new)
+{
+    for (int i = 0; i < SEEN_MAX; i++) {
+        if (s_seen[i].used && ble_addr_cmp(&s_seen[i].addr, addr) == 0) {
+            *is_new = false;
+            return &s_seen[i];
+        }
+    }
+    seen_t *e = &s_seen[s_seen_next];
+    s_seen_next = (s_seen_next + 1) % SEEN_MAX;
+    memset(e, 0, sizeof(*e));
+    e->used = true;
+    e->addr = *addr;
+    *is_new = true;
+    return e;
+}
+
 static void handle_adv(const struct ble_gap_disc_desc *d)
 {
-    s_adv_devices++;   // duplicates are filtered per scan, so this counts devices heard
+    bool is_new;
+    seen_t *e = seen_get(&d->addr, &is_new);
+    if (is_new) {
+        s_adv_devices++;
+    }
     if (d->rssi > s_adv_best_rssi && d->rssi < 20) {
         s_adv_best_rssi = d->rssi;
     }
-    if (d->event_type != BLE_HCI_ADV_RPT_EVTYPE_ADV_IND && d->event_type != BLE_HCI_ADV_RPT_EVTYPE_DIR_IND) {
-        return;   // not connectable
+    const bool dir = d->event_type == BLE_HCI_ADV_RPT_EVTYPE_DIR_IND;
+    if (d->event_type == BLE_HCI_ADV_RPT_EVTYPE_ADV_IND || dir) {
+        e->connectable = true;
     }
     struct ble_hs_adv_fields f;
-    if (ble_hs_adv_parse_fields(&f, d->data, d->length_data) != 0) {
-        return;
-    }
-    bool hid = false;
-    for (int i = 0; i < f.num_uuids16; i++) {
-        hid |= ble_uuid_u16(&f.uuids16[i].u) == UUID_HID_SERVICE;
-    }
-    char name[32] = {0};
-    if (f.name && f.name_len) {
-        memcpy(name, f.name, f.name_len < sizeof(name) - 1 ? f.name_len : sizeof(name) - 1);
+    if (d->length_data && ble_hs_adv_parse_fields(&f, d->data, d->length_data) == 0) {
+        for (int i = 0; i < f.num_uuids16; i++) {
+            e->hid |= ble_uuid_u16(&f.uuids16[i].u) == UUID_HID_SERVICE;
+        }
+        if (f.appearance_is_present && f.appearance == APPEARANCE_GAMEPAD) {
+            e->gamepad = true;
+        }
+        if (f.name && f.name_len && !e->name[0]) {
+            const size_t n = f.name_len < sizeof(e->name) - 1 ? f.name_len : sizeof(e->name) - 1;
+            memcpy(e->name, f.name, n);
+            e->name[n] = 0;
+        }
     }
     const bool bonded = is_bonded(&d->addr);
-    const bool stadia = hid && (strncmp(name, "Stadia", 6) == 0 || (f.appearance_is_present && f.appearance == APPEARANCE_GAMEPAD));
-    if (!hid && !bonded && d->event_type != BLE_HCI_ADV_RPT_EVTYPE_DIR_IND) {
-        return;
-    }
+    const bool stadia = strncmp(e->name, "Stadia", 6) == 0 || (e->hid && e->gamepad);
+    const bool interesting = e->hid || e->gamepad || bonded || dir || stadia;
 
     char a[24];
-    ESP_LOGI(TAG, "adv %s rssi %d type %u name '%s' appearance 0x%04x hid %d bonded %d", addr_str(&d->addr, a),
-             d->rssi, d->event_type, name, f.appearance_is_present ? f.appearance : 0, hid, bonded);
+    if (!e->logged && (interesting || e->name[0])) {
+        e->logged = true;
+        ESP_LOGI(TAG, "adv %s rssi %d name '%s' connectable %d hid %d gamepad %d bonded %d", addr_str(&d->addr, a),
+                 d->rssi, e->name, e->connectable, e->hid, e->gamepad, bonded);
+    }
 
-    if (!(bonded || (s_pairing && stadia)) || already_connected(&d->addr) || s_connecting) {
+    if (!e->connectable || !(bonded || (s_pairing && stadia)) || already_connected(&d->addr) || s_connecting) {
         return;
     }
     const int slot = free_slot();
@@ -157,7 +194,9 @@ static void handle_adv(const struct ble_gap_disc_desc *d)
     p->state = PAD_CONNECTING;
     p->addr = d->addr;
     s_connecting = true;
-    ESP_LOGI(TAG, "slot %d: connecting to %s (%s)", slot, addr_str(&d->addr, a), bonded ? "bonded" : "new");
+    e->logged = false;   // log it again next time it's seen
+    ESP_LOGI(TAG, "slot %d: connecting to %s '%s' (%s)", slot, addr_str(&d->addr, a), e->name,
+             bonded ? "bonded" : "new");
     int rc = ble_gap_connect(s_own_addr_type, &d->addr, 10000, NULL, gap_event, (void *)(intptr_t)slot);
     if (rc != 0) {
         ESP_LOGW(TAG, "ble_gap_connect failed: %d", rc);
@@ -178,7 +217,7 @@ static void scan_start(void)
         .filter_policy = BLE_HCI_SCAN_FILT_NO_WL,
         .limited = 0,
         .passive = 0,       // active: scan responses carry the name
-        .filter_duplicates = 1,
+        .filter_duplicates = 0,   // the controller's filter would drop the scan response
     };
     int rc = ble_gap_disc(s_own_addr_type, BLE_HS_FOREVER, &params, gap_event, NULL);
     if (rc != 0 && rc != BLE_HS_EALREADY) {

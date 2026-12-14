@@ -62,6 +62,8 @@ Bridge" debug interface (WinUSB). Windows caches the MS OS descriptor answer per
 - **M3** one XInput (Xbox 360) player ✅ — test pattern at ~250 Hz, rumble reaches the firmware
 - **M4** four XInput players ✅ — wireless-receiver mode (slots appear/disappear, battery, power-off),
   wired mode as fallback, logs and re-flash over a zero-endpoint debug interface
-- **M5** Bluetooth (in progress) — NimBLE central scans, pairs, bonds, subscribes and rumbles;
-  pad 1 → player 1 already wired. Scanning verified on the board; pairing a real pad is next
-  (needs the U.FL antenna attached, and you holding Stadia + Y).
+- **M5** Bluetooth ✅ — a real Stadia pad pairs and bonds, and drives XInput player 1 with all buttons,
+  sticks and triggers; rumble from Windows reaches the pad
+- Next: **M6/M7** — play a game in Steam, reconnect after the pad turns off and on, then all four pads.
+  The Stadia button is the Xbox Guide button, so it opens Xbox Game Bar or the Steam overlay, as on an
+  Xbox pad (Windows Settings → Gaming → Xbox Game Bar can turn that off).

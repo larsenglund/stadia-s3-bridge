@@ -72,12 +72,13 @@ including rumble. It's built on BTstack, which is free for non-commercial use on
 - Works in Steam and in every Windows game, with rumble, using Windows' own driver.
 - Our own VID/PID; each player interface gets an MS OS 2.0 function subset with a compatible ID so
   xusb22 binds to it (the first plan said MS OS 1.0; 2.0 is what works with esp_tinyusb, see facts).
-- **Chosen and verified (M4): wireless-receiver mode (`XUSB20`)**, `BRIDGE_RECEIVER_MODE 1` in
-  `src/bridge_config.h`. A slot exists in Windows only while its pad is connected, XInput slots are
-  handed out in connect order like real wireless pads, battery level is reported, and Windows' "turn
-  off controller" reaches the firmware as a power-off for that pad.
-- Fallback, also verified: **wired mode (`XUSB10`)** ×4 (`BRIDGE_RECEIVER_MODE 0`). All four
-  controllers always exist in Windows; absent pads report neutral.
+- **Chosen since 2026-12-15: wired mode (`XUSB10`)** ×4, `BRIDGE_RECEIVER_MODE 0` in
+  `src/bridge_config.h`. All four controllers always exist in Windows; absent pads report neutral.
+  Windows names them by our VID/PID (Steam lists "XInput Controller #1-4", type 303a 81f0).
+- Chosen in M4, now the alternative: **wireless-receiver mode (`XUSB20`)**, `BRIDGE_RECEIVER_MODE 1`.
+  A slot exists in Windows only while its pad is connected, XInput slots are handed out in connect order
+  like real wireless pads, battery level is reported, and Windows' "turn off controller" reaches the
+  firmware as a power-off for that pad. Dropped because Unity games double pads in it (below).
 - Rejected: generic HID (no rumble in Steam), impersonating a wired Stadia (needs Google's VID/PID,
   only Steam/SDL would get rumble).
 
@@ -231,6 +232,12 @@ other PC, and the pads and the page work there without installing anything.
   (pads on 0, 2, 4, 6). Firmware 7d905f4 tried that layout, Steam still doubled, and the `IG_` numbers
   turned out not to follow the interface at all (`IG_00`-`03` on one PC, `IG_04`-`07` on another, `IG_04`
   and `IG_07` with two pads). Reverted.
+  **Resolved (2026-12-15): it's Unity, and wired mode fixes it.** Reproduced on the dev PC in Bopl
+  Battle (Unity Input System; Steam logs `uses xinput : true` for it, so no Steam Input translation).
+  A logger on XInput showed each pad on exactly one slot (bridge players 2, 3, 1, 4 on slots 1, 0, 3, 2),
+  but in the game players 2 and 3 joined twice each and 1 and 4 not at all: the game read slots 0, 0,
+  1, 1. How Unity maps receiver pads to slots is closed source. In wired mode each press joined one
+  player, so wired mode is now the default.
 - **Receiver-mode details found by experiment, not from a spec:** Windows keeps a slot "not connected"
   until the pad sends the announce packet after `08 80`. Byte 25 of the announce is the XInput subtype
   (bit 7 = force feedback). Windows sends `00 00 00 40` and `00 00 02 80` after each connect; they're

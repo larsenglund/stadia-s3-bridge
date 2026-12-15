@@ -86,8 +86,11 @@ uv run --python 3.11 --with hidapi tools/hid_dump.py   # a Stadia pad over USB (
 ```
 
 The bridge is USB 303A:81F0. Each player is its own "Xbox 360 Controller for Windows", using Windows'
-own xusb22 driver. In receiver mode (the default, `src/bridge_config.h`) it behaves like an Xbox 360
-wireless receiver: a player shows up in games only while its pad is connected. There is also a "Stadia S3
+own xusb22 driver. By default (`src/bridge_config.h`) it shows four wired Xbox 360 controllers, which
+always exist in Windows; a pad that's off is a controller nobody touches. Receiver mode, which behaves
+like an Xbox 360 wireless receiver (a player shows up only while its pad is connected, Windows sees the
+battery and can turn a pad off), is still there, but Unity games such as Bopl Battle read the wrong
+XInput slots in it: two pads each joined twice and two not at all. There is also a "Stadia S3
 Bridge" debug interface (WinUSB). Windows caches the MS OS descriptor answer per VID/PID/bcdDevice, so
 `src/usb_desc.c` bumps `BRIDGE_BCD_DEVICE` whenever the interface layout changes.
 

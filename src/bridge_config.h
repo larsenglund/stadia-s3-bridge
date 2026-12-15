@@ -6,9 +6,10 @@
 //      absent Stadia pad is a controller that sends neutral input.
 //   1  an Xbox 360 wireless receiver (compatible ID XUSB20): a player exists in Windows only while its
 //      pad is connected, like a real wireless controller, and Windows can turn a pad off.
-// Wired is the default since 2026-12-15: in receiver mode Unity games (Bopl Battle, Unity's Input System)
-// read XInput slots 0, 0, 1, 1 for the four players, so two pads each joined twice and two not at all.
-// Browsers, XInput itself and Steam's own controller list were fine in both modes. See PLAN.md.
+// Receiver is the default (again since 2026-12-16): only it reports battery and lets Windows turn a pad off.
+// Unity games started from Steam with Steam Input on for Xbox controllers see each receiver pad twice
+// (Unity bug ISXB-1615; a real Microsoft receiver does the same): turn Steam Input off for that game.
+// Wired mode avoids that because Steam doesn't treat 303A:81F0 as an Xbox pad. See PLAN.md.
 #ifndef BRIDGE_RECEIVER_MODE
-#define BRIDGE_RECEIVER_MODE 0
+#define BRIDGE_RECEIVER_MODE 1
 #endif

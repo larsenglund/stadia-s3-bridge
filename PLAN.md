@@ -72,13 +72,15 @@ including rumble. It's built on BTstack, which is free for non-commercial use on
 - Works in Steam and in every Windows game, with rumble, using Windows' own driver.
 - Our own VID/PID; each player interface gets an MS OS 2.0 function subset with a compatible ID so
   xusb22 binds to it (the first plan said MS OS 1.0; 2.0 is what works with esp_tinyusb, see facts).
-- **Chosen since 2026-12-15: wired mode (`XUSB10`)** ×4, `BRIDGE_RECEIVER_MODE 0` in
-  `src/bridge_config.h`. All four controllers always exist in Windows; absent pads report neutral.
-  Windows names them by our VID/PID (Steam lists "XInput Controller #1-4", type 303a 81f0).
-- Chosen in M4, now the alternative: **wireless-receiver mode (`XUSB20`)**, `BRIDGE_RECEIVER_MODE 1`.
-  A slot exists in Windows only while its pad is connected, XInput slots are handed out in connect order
-  like real wireless pads, battery level is reported, and Windows' "turn off controller" reaches the
-  firmware as a power-off for that pad. Dropped because Unity games double pads in it (below).
+- **Chosen: wireless-receiver mode (`XUSB20`)**, `BRIDGE_RECEIVER_MODE 1` in `src/bridge_config.h`
+  (M4; wired was the default for one day, 2026-12-15/16, see below). A slot exists in Windows only while
+  its pad is connected, XInput slots are handed out in connect order like real wireless pads, battery
+  level is reported, and Windows' "turn off controller" reaches the firmware as a power-off for that pad.
+  xusb22 names each pad 045E:02A1 (Xbox 360 Wireless Controller) whatever our VID/PID is, so Steam
+  treats them as Xbox pads; Unity games need Steam Input off (below).
+- The alternative: **wired mode (`XUSB10`)** ×4, `BRIDGE_RECEIVER_MODE 0`. All four controllers always
+  exist in Windows; absent pads report neutral; no battery. Windows names them by our VID/PID (Steam
+  lists "XInput Controller #1-4", type 303a 81f0), so Steam's Xbox handling leaves them alone.
 - Rejected: generic HID (no rumble in Steam), impersonating a wired Stadia (needs Google's VID/PID,
   only Steam/SDL would get rumble).
 
@@ -232,12 +234,20 @@ other PC, and the pads and the page work there without installing anything.
   (pads on 0, 2, 4, 6). Firmware 7d905f4 tried that layout, Steam still doubled, and the `IG_` numbers
   turned out not to follow the interface at all (`IG_00`-`03` on one PC, `IG_04`-`07` on another, `IG_04`
   and `IG_07` with two pads). Reverted.
-  **Resolved (2026-12-15): it's Unity, and wired mode fixes it.** Reproduced on the dev PC in Bopl
-  Battle (Unity Input System; Steam logs `uses xinput : true` for it, so no Steam Input translation).
-  A logger on XInput showed each pad on exactly one slot (bridge players 2, 3, 1, 4 on slots 1, 0, 3, 2),
-  but in the game players 2 and 3 joined twice each and 1 and 4 not at all: the game read slots 0, 0,
-  1, 1. How Unity maps receiver pads to slots is closed source. In wired mode each press joined one
-  player, so wired mode is now the default.
+  **First conclusion (2026-12-15), wrong:** "Unity reads XInput slots 0, 0, 1, 1", from a disassembly of
+  UnityPlayer.dll's slot search; wired mode was made the default on the strength of it.
+  **Resolved (2026-12-16): Steam Input plus a Unity bug, not the bridge.** A probe assembly loaded into
+  Bopl Battle's Mono runtime (Frida, `mono_runtime_invoke`) listed Unity's own `InputSystem.devices`.
+  With Steam Input on, Unity had eight `XInputControllerWindows`: Steam's four virtual pads (userIndex
+  0-3, flags 4 = wired) and the four real wireless ones (userIndex 4-7, flags 6), each pad driving one of
+  each. So every press joined two players, and two pads filled all four player slots, which is why the
+  other two looked dead. Staggering the pads' arrival didn't change it. This is Unity bug ISXB-1615 and
+  happens with a real Microsoft receiver too. Steam acts on it because xusb22 names every receiver pad
+  045E:02A1; in wired mode the pads keep our 303A:81F0, which Steam doesn't treat as Xbox. With Steam
+  Input disabled for the game (Properties → Controller), Unity had exactly four devices, userIndex 0-3,
+  one per pad, and four `bridge.py press` presses joined four players. Receiver mode is the default
+  again. Untried: whether an announce-packet field sets the `VEN_045E` xusb22 gives the children
+  (`XUSB\TYPE_00\SUB_81\VEN_045E\REV_0003`; `30 03` and `50 81` in our announce match REV and SUB).
 - **Receiver-mode details found by experiment, not from a spec:** Windows keeps a slot "not connected"
   until the pad sends the announce packet after `08 80`. Byte 25 of the announce is the XInput subtype
   (bit 7 = force feedback). Windows sends `00 00 00 40` and `00 00 02 80` after each connect; they're

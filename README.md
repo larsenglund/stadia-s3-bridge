@@ -82,16 +82,22 @@ uv @b reboot-download        # what the upload hook does
 python tools/xinput_test.py                     # XInput slots 0-3 as games see them: type, battery, input
 python tools/xinput_test.py --rumble 0 200 50   # rumble slot 0 for 1 s (left, right 0..255)
 python tools/xinput_test.py --power-off 0       # Windows' "turn off controller" on slot 0
+uv @b press 0xF              # players 1-4 hold A (no pad needed; `press 0` releases), e.g. to join a game
 uv run --python 3.11 --with hidapi tools/hid_dump.py   # a Stadia pad over USB (18D1:9400)
 ```
 
 The bridge is USB 303A:81F0. Each player is its own "Xbox 360 Controller for Windows", using Windows'
-own xusb22 driver. By default (`src/bridge_config.h`) it shows four wired Xbox 360 controllers, which
-always exist in Windows; a pad that's off is a controller nobody touches. Receiver mode, which behaves
-like an Xbox 360 wireless receiver (a player shows up only while its pad is connected, Windows sees the
-battery and can turn a pad off), is still there, but Unity games such as Bopl Battle read the wrong
-XInput slots in it: two pads each joined twice and two not at all. There is also a "Stadia S3
-Bridge" debug interface (WinUSB). Windows caches the MS OS descriptor answer per VID/PID/bcdDevice, so
+own xusb22 driver. By default (`src/bridge_config.h`) it behaves like an Xbox 360 wireless receiver:
+a player shows up only while its pad is connected, Windows and Steam see its battery, and Windows can
+turn a pad off. Wired mode (`BRIDGE_RECEIVER_MODE 0`) instead shows four wired Xbox 360 controllers
+that always exist, without battery. There is also a "Stadia S3 Bridge" debug interface (WinUSB).
+
+**Unity games in Steam (Bopl Battle and others):** if one press joins two players, turn Steam Input off
+for that game: Steam → the game → Properties → Controller → "Disable Steam Input". With Steam Input on
+for Xbox controllers, Unity sees every Xbox 360 wireless pad twice, once real and once as Steam's virtual
+copy ([Unity bug ISXB-1615](https://issuetracker.unity3d.com/issues/multiple-devices-are-detected-when-using-a-singular-xbox-360-wireless-controller-with-steam-input-enabled));
+a real Microsoft receiver does the same. Turning off Settings → Controller → "Enable Steam Input for
+Xbox controllers" fixes it for every game at once. Windows caches the MS OS descriptor answer per VID/PID/bcdDevice, so
 `src/usb_desc.c` bumps `BRIDGE_BCD_DEVICE` whenever the interface layout changes.
 
 ## Status

@@ -76,8 +76,8 @@ static void on_debug_cmd(uint8_t request, uint16_t value)
         xTaskNotify(s_main_task, NOTIFY_REBOOT_DOWNLOAD, eSetBits);
         break;
     case DEBUG_REQ_PATTERN:
-        s_pattern_mask = mask;
-        ESP_LOGI(TAG, "test pattern mask 0x%x", mask);
+        s_pattern_mask = value & 0xFF;   // bits 4-7: hold A (see debug_if.h)
+        ESP_LOGI(TAG, "test pattern mask 0x%x", s_pattern_mask);
         break;
     case DEBUG_REQ_CONNECT:
         s_debug_connected_mask = mask;
@@ -403,6 +403,8 @@ void app_main(void)
                 portEXIT_CRITICAL(&s_pad_lock);
             } else if (s_pattern_mask & (1u << p)) {
                 test_pattern(p, ms, &pad);
+            } else if (s_pattern_mask & (0x10u << p)) {
+                pad.buttons = XINPUT_A;   // `bridge.py press`: hold A, e.g. to join every player in a game
             }
             if (have_last[p] && memcmp(&pad, &last[p], sizeof(pad)) == 0) {
                 continue;   // only send changes

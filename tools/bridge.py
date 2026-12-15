@@ -4,6 +4,7 @@
     uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py log --follow   # keep reading
     uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py pattern 0xF    # test pattern on players 1-4
     uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py pattern 0      # all players idle
+    uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py press 0xF      # players 1-4 hold A (press 0: release)
     uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py connect 0x3    # receiver mode: players 1-2 present
     uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py pairing on|off  # accept new pads
     uv run --python 3.11 --with pyusb --with libusb-package tools/bridge.py forget-all     # delete pad bonds
@@ -103,6 +104,8 @@ def main():
     sub.add_parser("reboot-download")
     p_pat = sub.add_parser("pattern")
     p_pat.add_argument("mask", type=lambda s: int(s, 0))
+    p_press = sub.add_parser("press")
+    p_press.add_argument("mask", type=lambda s: int(s, 0))
     p_con = sub.add_parser("connect")
     p_con.add_argument("mask", type=lambda s: int(s, 0))
     p_pair = sub.add_parser("pairing")
@@ -141,6 +144,8 @@ def main():
         return 3
     elif args.cmd == "pattern":
         command(dev, REQ_PATTERN, args.mask)
+    elif args.cmd == "press":
+        command(dev, REQ_PATTERN, (args.mask & 0xF) << 4)   # pattern mask bits 4-7: hold A without the pattern
     elif args.cmd == "connect":
         command(dev, REQ_CONNECT, args.mask)
     elif args.cmd == "pairing":

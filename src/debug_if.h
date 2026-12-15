@@ -5,7 +5,7 @@
 // Requests (bmRequestType vendor | interface, wIndex = debug interface number):
 //   0x10 LOG_READ          IN   up to 1024 bytes of new log text (empty when nothing new)
 //   0x11 REBOOT_DOWNLOAD   OUT  reboot into ROM download mode (button-free re-flash)
-//   0x12 PATTERN           OUT  wValue = bitmask of players that run the test pattern
+//   0x12 PATTERN           OUT  wValue bits 0-3 = players that run the test pattern, bits 4-7 = players that hold A
 //   0x13 CONNECT           OUT  wValue = bitmask of players shown as connected (receiver mode)
 //   0x14 PAIRING           OUT  wValue = 1: accept new pads, 0: only reconnect bonded ones
 //   0x15 FORGET_ALL        OUT  delete all pad bonds and drop every pad

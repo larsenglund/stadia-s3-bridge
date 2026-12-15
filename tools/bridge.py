@@ -49,7 +49,7 @@ def open_bridge():
         sys.exit(2)
     global ITF_DEBUG
     cfg = dev.get_active_configuration()
-    # Interface 4 on firmware before bcdDevice 0x0400, 8 since (placeholders between the players).
+    # Interface 4, except 8 on firmware 7d905f4 (placeholders between the players, since reverted).
     itf = next((i.bInterfaceNumber for i in cfg if i.bInterfaceClass == 0xFF and i.bInterfaceSubClass == 0
                 and i.bInterfaceProtocol == 0 and i.bNumEndpoints == 0), None)
     if itf is None:

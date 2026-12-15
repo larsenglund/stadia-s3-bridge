@@ -33,7 +33,7 @@ class WebSerialShim {
   async close() { await new Promise((res) => this.sp.close(() => res())); }
 }
 
-// The debug interface: 4 before firmware 0x0400, 8 since.
+// The debug interface: 4, except 8 on firmware 7d905f4.
 const debugItf = (d) => (d.configuration.interfaces.find((i) => { const a = i.alternates[0]; return a.interfaceClass === 0xff && a.interfaceSubclass === 0 && a.interfaceProtocol === 0 && a.endpoints.length === 0; }) || { interfaceNumber: 4 }).interfaceNumber;
 const usb = new WebUSB({ allowAllDevices: true });
 let dev = (await usb.getDevices()).find((d) => d.vendorId === 0x303a && d.productId === 0x81f0);

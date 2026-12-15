@@ -46,10 +46,13 @@ typedef enum { PAD_FREE = 0, PAD_CONNECTING, PAD_SECURING, PAD_SETUP, PAD_READY 
 #define PAD_CONN_ITVL_MAX 12         // 15 ms: the slowest fast_link() accepts
 #define SECURING_TIMEOUT_MS 5000    // normally ~0.1-1.2 s
 #define SETUP_TIMEOUT_MS 30000      // normally up to ~16 s: pads are set up one at a time
+// A connect attempt times out by itself after 10 s (ble_gap_connect below). This catches an attempt whose
+// result never reached gap_event, which would block every other pad: the bridge connects one at a time.
+#define CONNECTING_TIMEOUT_MS 15000
 
 typedef struct {
     pad_state_t state;
-    uint32_t state_since_ms;  // now_ms() when SECURING or SETUP began
+    uint32_t state_since_ms;  // now_ms() when CONNECTING, SECURING or SETUP began
     uint16_t conn;
     ble_addr_t addr;
     uint16_t input_handle;    // value handle of input report 3
@@ -343,6 +346,7 @@ static void handle_adv(const struct ble_gap_disc_desc *d)
     pad_t *p = &s_pads[slot];
     memset(p, 0, sizeof(*p));
     p->state = PAD_CONNECTING;
+    p->state_since_ms = now_ms();
     p->addr = d->addr;
     if (ble_addr_cmp(&s_info[slot].addr, &d->addr) != 0) {
         memset(&s_info[slot], 0, sizeof(s_info[slot]));
@@ -480,6 +484,16 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_DISCONNECT:
         slot = slot_by_conn(event->disconnect.conn.conn_handle);
+        if (slot < 0 && arg_slot >= 0 && arg_slot < PADS_MAX && s_pads[arg_slot].state == PAD_CONNECTING) {
+            // A link that dropped before BLE_GAP_EVENT_CONNECT reached us (seen: reason 0x23e, "connection
+            // failed to be established", with four pads waking at once). Without this the slot stayed
+            // "connecting" for good, and as the bridge connects one pad at a time, no other pad got in.
+            ESP_LOGW(TAG, "slot %d: connection failed to be established, reason 0x%x", arg_slot,
+                     event->disconnect.reason);
+            s_connecting = false;
+            post(EV_CONNECT_FAILED, arg_slot, event->disconnect.reason);
+            return 0;
+        }
         ESP_LOGI(TAG, "slot %d: disconnected, reason 0x%x", slot, event->disconnect.reason);
         if (slot >= 0) {
             post(EV_DISCONNECTED, slot, event->disconnect.reason);
@@ -1049,6 +1063,21 @@ void pads_poll(void)
                 fast_link(i);   // retry until the controller accepts (it refused while other links were busy)
             }
             const pad_state_t st = s_pads[i].state;
+            if (st == PAD_CONNECTING && t - s_pads[i].state_since_ms > CONNECTING_TIMEOUT_MS) {
+                ESP_LOGW(TAG, "slot %d: stuck connecting for %" PRIu32 " ms; giving up on this attempt", i,
+                         t - s_pads[i].state_since_ms);
+                if (s_connecting) {
+                    ble_gap_conn_cancel();
+                }
+                struct ble_gap_conn_desc desc;
+                if (ble_gap_conn_find_by_addr(&s_pads[i].addr, &desc) == 0) {
+                    ble_gap_terminate(desc.conn_handle, BLE_ERR_REM_USER_CONN_TERM);   // a link we never heard of
+                }
+                s_connecting = false;
+                memset(&s_pads[i], 0, sizeof(s_pads[i]));
+                scan_start();
+                continue;
+            }
             const uint32_t limit = st == PAD_SECURING ? SECURING_TIMEOUT_MS : st == PAD_SETUP ? SETUP_TIMEOUT_MS : 0;
             if (limit && t - s_pads[i].state_since_ms > limit) {
                 ESP_LOGW(TAG, "slot %d: stuck %s for %" PRIu32 " ms; dropping the link so it reconnects", i,

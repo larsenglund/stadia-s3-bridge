@@ -224,12 +224,13 @@ other PC, and the pads and the page work there without installing anything.
 
 - ~~Endpoint budget may cap players below four~~: four fit (M4).
 - ~~XUSB20 without the receiver's headset interfaces may not bind~~: it binds (M4). The headset
-  interfaces aren't needed by Windows, but Steam needs their numbering (2026-12-15): xusb22 names each
-  pad's HID device `IG_<interface number>`, and with the players on interfaces 0..3 Steam showed pad 1
-  twice, pad 2 twice and pads 3 and 4 not at all, while browsers showed four separate pads. That fits
-  Steam taking IG ÷ 2 as the pad number, as a real receiver's pads sit on 0, 2, 4, 6 (Steam is closed
-  source; SDL matches by input state). Since bcdDevice 0x0400 the players are on
-  0, 2, 4, 6 with empty placeholder interfaces (WinUSB) on 1, 3, 5, 7 and the debug interface on 8.
+  interfaces aren't needed.
+- **Open (2026-12-15): Steam doubles pads.** On another PC, Steam showed pad 1 as two controllers, pad 2
+  as two more and pads 3 and 4 not at all, while browsers showed four separate pads. Disproved: that
+  Steam derives the pad from xusb22's `IG_xx` number and needs a real receiver's interface numbering
+  (pads on 0, 2, 4, 6). Firmware 7d905f4 tried that layout, Steam still doubled, and the `IG_` numbers
+  turned out not to follow the interface at all (`IG_00`-`03` on one PC, `IG_04`-`07` on another, `IG_04`
+  and `IG_07` with two pads). Reverted.
 - **Receiver-mode details found by experiment, not from a spec:** Windows keeps a slot "not connected"
   until the pad sends the announce packet after `08 80`. Byte 25 of the announce is the XInput subtype
   (bit 7 = force feedback). Windows sends `00 00 00 40` and `00 00 02 80` after each connect; they're

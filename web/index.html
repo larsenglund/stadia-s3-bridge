@@ -144,7 +144,7 @@
 "use strict";
 // Talks to the bridge's debug interface (src/debug_if.h) with vendor control requests over WebUSB.
 const VID = 0x303A, PID = 0x81F0;
-// The debug interface (vendor FF/00/00, no endpoints): 4 on firmware before 0x0400, 8 since, so look it up.
+// The debug interface (vendor FF/00/00, no endpoints) is 4, except 8 on firmware 7d905f4, so look it up.
 let ITF = 4;
 function debugItf(d) {
   for (const i of d.configuration.interfaces) {

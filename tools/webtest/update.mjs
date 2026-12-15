@@ -33,11 +33,14 @@ class WebSerialShim {
   async close() { await new Promise((res) => this.sp.close(() => res())); }
 }
 
+// The debug interface: 4 before firmware 0x0400, 8 since.
+const debugItf = (d) => (d.configuration.interfaces.find((i) => { const a = i.alternates[0]; return a.interfaceClass === 0xff && a.interfaceSubclass === 0 && a.interfaceProtocol === 0 && a.endpoints.length === 0; }) || { interfaceNumber: 4 }).interfaceNumber;
 const usb = new WebUSB({ allowAllDevices: true });
 let dev = (await usb.getDevices()).find((d) => d.vendorId === 0x303a && d.productId === 0x81f0);
 if (dev) {
-  await dev.open(); if (dev.configuration === null) await dev.selectConfiguration(1); await dev.claimInterface(4);
-  try { await dev.controlTransferOut({ requestType: "vendor", recipient: "interface", request: 0x11, value: 0, index: 4 }); } catch (_) {}
+  await dev.open(); if (dev.configuration === null) await dev.selectConfiguration(1);
+  const itf = debugItf(dev); await dev.claimInterface(itf);
+  try { await dev.controlTransferOut({ requestType: "vendor", recipient: "interface", request: 0x11, value: 0, index: itf }); } catch (_) {}
   try { await dev.close(); } catch (_) {}
   console.log("asked the bridge to reboot into download mode");
 }

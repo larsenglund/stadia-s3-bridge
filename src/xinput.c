@@ -279,6 +279,12 @@ static void xi_reset(uint8_t rhport)
 
 static uint16_t xi_open(uint8_t rhport, tusb_desc_interface_t const *itf_desc, uint16_t max_len)
 {
+#if BRIDGE_RECEIVER_MODE
+    if (itf_desc->bInterfaceClass == XINPUT_ITF_CLASS && itf_desc->bInterfaceSubClass == XINPUT_ITF_SUBCLASS &&
+        itf_desc->bInterfaceProtocol == XINPUT_PLACEHOLDER_PROTOCOL && itf_desc->bNumEndpoints == 0) {
+        return sizeof(tusb_desc_interface_t);   // placeholder: nothing to open
+    }
+#endif
     if (itf_desc->bInterfaceClass != XINPUT_ITF_CLASS || itf_desc->bInterfaceSubClass != XINPUT_ITF_SUBCLASS ||
         itf_desc->bInterfaceProtocol != XINPUT_ITF_PROTOCOL) {
         return 0;

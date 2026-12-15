@@ -22,7 +22,7 @@ import usb.backend.libusb1
 import usb.core
 
 VID, PID = 0x303A, 0x81F0
-ITF_DEBUG = 4
+ITF_DEBUG = 4   # set by open_bridge()
 
 REQ_LOG_READ = 0x10
 REQ_REBOOT_DOWNLOAD = 0x11
@@ -47,11 +47,15 @@ def open_bridge():
     if dev is None:
         print(f"bridge {VID:04x}:{PID:04x} not found", file=sys.stderr)
         sys.exit(2)
+    global ITF_DEBUG
     cfg = dev.get_active_configuration()
-    if not any(i.bInterfaceNumber == ITF_DEBUG and i.bInterfaceClass == 0xFF and i.bInterfaceSubClass == 0
-               and i.bNumEndpoints == 0 for i in cfg):
-        print(f"bridge found, but its firmware has no debug interface {ITF_DEBUG} (older firmware)", file=sys.stderr)
+    # Interface 4 on firmware before bcdDevice 0x0400, 8 since (placeholders between the players).
+    itf = next((i.bInterfaceNumber for i in cfg if i.bInterfaceClass == 0xFF and i.bInterfaceSubClass == 0
+                and i.bInterfaceProtocol == 0 and i.bNumEndpoints == 0), None)
+    if itf is None:
+        print("bridge found, but its firmware has no debug interface (older firmware)", file=sys.stderr)
         sys.exit(2)
+    ITF_DEBUG = itf
     return dev
 
 

@@ -24,6 +24,10 @@
 
 #define XINPUT_MAX_PLAYERS 4
 
+// Receiver mode: the empty interface after each player, where a real receiver has the pad's headset
+// interface (class FF/5D, protocol 0x82, here with no endpoints). xinput.c claims it; see usb_desc.c.
+#define XINPUT_PLACEHOLDER_PROTOCOL 0x82
+
 // wButtons bits, as in XINPUT_GAMEPAD.
 enum {
     XINPUT_DPAD_UP = 0x0001,

@@ -1,8 +1,14 @@
 // USB descriptors. See usb_desc.h.
 //
-// Layout: interfaces 0..3 = XInput players 1..4 (one interrupt IN + OUT each), interface 4 = debug
-// interface (no endpoints, see debug_if.h). The ESP32-S3 has 5 IN endpoints including EP0, so the four
-// players take every IN endpoint there is; that is why logs moved off CDC onto the debug interface.
+// Layout in receiver mode: players 1..4 on interfaces 0, 2, 4, 6 (one interrupt IN + OUT each), each
+// followed by an empty placeholder on 1, 3, 5, 7, then the debug interface on 8 (no endpoints, see
+// debug_if.h). A real Xbox 360 wireless receiver has a headset interface after each pad's interface, and
+// xusb22 names each pad's HID device IG_<interface number>; with players on 0..3 Steam showed pad 1 twice,
+// pad 2 twice and pads 3 and 4 not at all, which fits Steam taking IG / 2 as the pad number.
+// The placeholders keep the numbering real. In wired mode the players sit on 0..3, debug on 4.
+//
+// The ESP32-S3 has 5 IN endpoints including EP0, so the four players take every IN endpoint there is;
+// that is why logs moved off CDC onto the debug interface.
 //
 // Windows only fetches MS OS descriptors once per VID/PID/bcdDevice and caches the answer
 // (HKLM\SYSTEM\CurrentControlSet\Control\usbflags\<VID><PID><REV>). Bump BRIDGE_BCD_DEVICE whenever
@@ -26,11 +32,14 @@ static const char *TAG = "usb_desc";
 #define BRIDGE_VID 0x303A
 #define BRIDGE_PID 0x81F0
 // 0x0100: M3 (1 player + CDC). 0x0200: 4 wired players + debug. 0x0300: 4 receiver players + debug.
+// 0x0301: SystemWakeEnabled added. 0x0400: receiver players on even interfaces with placeholders.
 #if BRIDGE_RECEIVER_MODE
-#define BRIDGE_BCD_DEVICE 0x0301   // 0x0301: SystemWakeEnabled added
+#define BRIDGE_BCD_DEVICE 0x0400
+#define ITF_STRIDE 2   // player, placeholder, player, ...
 #define XINPUT_COMPAT_ID "XUSB20"
 #else
 #define BRIDGE_BCD_DEVICE 0x0200
+#define ITF_STRIDE 1
 #define XINPUT_COMPAT_ID "XUSB10"
 #endif
 
@@ -39,7 +48,8 @@ static const char *TAG = "usb_desc";
 // Device interface GUID for the debug interface (WinUSB needs one for user-mode access).
 #define DEBUG_ITF_GUID "{C400004F-09E0-4ED2-96A3-91263AF7ACAC}"
 
-enum { ITF_PLAYER_0 = 0, ITF_DEBUG = XINPUT_MAX_PLAYERS, ITF_COUNT };
+#define ITF_PLAYER(_n) ((_n) * ITF_STRIDE)
+enum { ITF_DEBUG = XINPUT_MAX_PLAYERS * ITF_STRIDE, ITF_COUNT };
 enum { STR_LANGID = 0, STR_MANUFACTURER, STR_PRODUCT, STR_SERIAL, STR_PLAYER_0, STR_COUNT = STR_PLAYER_0 + XINPUT_MAX_PLAYERS };
 _Static_assert(STR_COUNT <= 8, "esp_tinyusb serves at most 8 string descriptors");
 
@@ -85,10 +95,21 @@ static const tusb_desc_device_t s_device = {
     7, TUSB_DESC_ENDPOINT, _ep_in, TUSB_XFER_INTERRUPT, 32, 0, 1,             \
     7, TUSB_DESC_ENDPOINT, _ep_out, TUSB_XFER_INTERRUPT, 32, 0, 8
 
-#define PLAYER(_n) XINPUT_DESCRIPTOR(ITF_PLAYER_0 + (_n), STR_PLAYER_0 + (_n), 0x81 + (_n), 0x01 + (_n))
+// Receiver mode: an empty interface after each player where the real receiver has the headset
+// (FF/5D/82, no endpoints; xinput.c claims it). Windows binds WinUSB to it, see build_ms_os_20().
+#if BRIDGE_RECEIVER_MODE
+#define PLACEHOLDER_DESC_LEN 9
+#define PLACEHOLDER(_n) , 9, TUSB_DESC_INTERFACE, ITF_PLAYER(_n) + 1, 0, 0, 0xFF, 0x5D, XINPUT_PLACEHOLDER_PROTOCOL, 0
+#else
+#define PLACEHOLDER_DESC_LEN 0
+#define PLACEHOLDER(_n)
+#endif
+
+#define PLAYER(_n) XINPUT_DESCRIPTOR(ITF_PLAYER(_n), STR_PLAYER_0 + (_n), 0x81 + (_n), 0x01 + (_n)) PLACEHOLDER(_n)
 
 #define DEBUG_DESC_LEN 9
-#define CONFIG_TOTAL_LEN (TUD_CONFIG_DESC_LEN + XINPUT_MAX_PLAYERS * XINPUT_DESC_LEN + DEBUG_DESC_LEN)
+#define CONFIG_TOTAL_LEN \
+    (TUD_CONFIG_DESC_LEN + XINPUT_MAX_PLAYERS * (XINPUT_DESC_LEN + PLACEHOLDER_DESC_LEN) + DEBUG_DESC_LEN)
 
 static const uint8_t s_config[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CONFIG_TOTAL_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 500),
@@ -162,9 +183,16 @@ static void build_ms_os_20(void)
     put16(0);            // wTotalLength of the configuration subset, patched below
 
     for (uint8_t i = 0; i < XINPUT_MAX_PLAYERS; i++) {
-        uint8_t *f = begin_function(ITF_PLAYER_0 + i);
+        uint8_t *f = begin_function(ITF_PLAYER(i));
         put_compatible_id(XINPUT_COMPAT_ID);
         end_function(f);
+#if BRIDGE_RECEIVER_MODE
+        // The placeholder gets WinUSB without a device interface GUID: a driver, so no "unknown device"
+        // in Device Manager, and nothing any program opens.
+        f = begin_function(ITF_PLAYER(i) + 1);
+        put_compatible_id("WINUSB");
+        end_function(f);
+#endif
     }
 
     uint8_t *f = begin_function(ITF_DEBUG);

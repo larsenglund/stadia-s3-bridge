@@ -87,8 +87,10 @@ uv run --python 3.11 --with hidapi tools/hid_dump.py   # a Stadia pad over USB (
 
 The bridge is USB 303A:81F0. Each player is its own "Xbox 360 Controller for Windows", using Windows'
 own xusb22 driver. In receiver mode (the default, `src/bridge_config.h`) it behaves like an Xbox 360
-wireless receiver: a player shows up in games only while its pad is connected. There is also a "Stadia S3
-Bridge" debug interface (WinUSB). Windows caches the MS OS descriptor answer per VID/PID/bcdDevice, so
+wireless receiver: a player shows up in games only while its pad is connected. As on a real receiver, the
+players sit on interfaces 0, 2, 4 and 6, with empty placeholders between them: Steam numbers the pads by
+interface and doubled pads 1 and 2 when they were on 0..3. There is also a "Stadia S3 Bridge" debug
+interface (WinUSB, interface 8; 4 on firmware before bcdDevice 0x0400). Windows caches the MS OS descriptor answer per VID/PID/bcdDevice, so
 `src/usb_desc.c` bumps `BRIDGE_BCD_DEVICE` whenever the interface layout changes.
 
 ## Status

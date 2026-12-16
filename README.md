@@ -39,7 +39,7 @@ them. Nothing to install.
 | **[Seeed Studio XIAO ESP32S3](https://www.seeedstudio.com/XIAO-ESP32S3-p-5627.html)** | US$7.49 at Seeed (December 2026). Attach the U.FL antenna that comes with it, because Bluetooth goes through it. Tested with the plain XIAO ESP32S3 only; the Sense and Plus versions have the same chip but haven't been tried. |
 | **A USB-C data cable** | Charge-only cables don't work: Windows won't see the board, and the page reports no compatible devices. |
 | **1–4 Google Stadia controllers in Bluetooth mode** | See step 2. Charge them on any USB charger. |
-| **Windows 10, plus Edge or Chrome** | Windows 11 should work the same way but hasn't been tested. Edge or Chrome is only needed for the control page. |
+| **Windows 10 or 11, plus Edge or Chrome** | Both tested. Edge or Chrome is only needed for the control page. |
 
 ## Setup
 
@@ -191,7 +191,7 @@ uv run --python 3.11 --with hidapi tools/hid_dump.py   # a Stadia pad over USB (
 
 ## Status
 
-Working with four controllers on Windows 10: pairing, reconnecting, rumble, battery, PC sleep and wake, and
+Working with four controllers on Windows 10 and 11: pairing, reconnecting, rumble, battery, PC sleep and wake, and
 firmware updates from the browser. Tested in Steam with Bopl Battle. See [PLAN.md](PLAN.md) for the milestones
 and what's left.
 

@@ -79,6 +79,15 @@
   .update .buttons { display: flex; gap: 10px; margin-top: 12px; }
   .help { color: var(--muted); font-size: 13px; margin-top: 26px; }
   .help li { margin: 3px 0; }
+  .guides { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; margin-top: 26px; }
+  .guide { font-size: 14px; }
+  .guide h2 { font-size: 16px; margin: 0 0 8px; }
+  .guide p { margin: 0 0 10px; }
+  .guide ol { margin: 0 0 10px; padding-left: 22px; }
+  .guide li { margin: 6px 0; }
+  .guide .aside { color: var(--muted); font-size: 13px; }
+  .guide a, .help a { color: var(--accent); }
+  @media (max-width: 440px) { .guides { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -134,10 +143,51 @@
       <li><b>Wake a pad:</b> press its Stadia button. Pads switch themselves off after a while without input.</li>
       <li><b>Rumble</b> buzzes one pad, to find which is which. <b>Forget</b> removes a pad and frees its player.</li>
       <li>Only one program can talk to the bridge at a time: close <code>bridge.py</code> while this page is connected.</li>
-      <li>Bridge not showing up after an interrupted update? <a href="#" id="repair">Repair it</a>: this writes the
-        firmware again through its update port.</li>
+      <li><b>New board, or the bridge not showing up after an interrupted update?</b> Hold the board's BOOT button while
+        you plug it in, then <a href="#" id="repair">install the firmware</a> and pick the port named "USB JTAG/serial
+        debug unit". This writes the whole firmware through the chip's built-in update port.</li>
     </ul>
   </div>
+
+  <section class="guides" id="guides">
+    <article class="card guide" id="bluetooth">
+      <h2>Put a Stadia controller in Bluetooth mode</h2>
+      <p>Stadia controllers left the factory in Wi-Fi mode, which only spoke to Google's servers. The bridge needs the
+        <b>Bluetooth mode</b> firmware, which Google released when Stadia shut down. The switch is permanent and done
+        once per controller.</p>
+      <p class="aside">Bought the controller second-hand? It may already be switched: the tool below can check, and a
+        controller that already pairs with a phone over Bluetooth is ready. Skip to the last step.</p>
+      <ol>
+        <li>Google's own page (stadia.google.com/controller) is gone, but a community backup of the same tool still
+          works: <a href="https://luigimannoni.github.io/stadia-controller-flasher/" rel="noopener" target="_blank">Stadia
+          Controller Flashing utility</a>. It is unofficial; use it at your own risk.</li>
+        <li>Open it in <b>Chrome or Edge</b> on a computer and connect the controller with a USB-C <b>data</b> cable.
+          Charge-only cables don't work.</li>
+        <li>Follow its steps: it asks you to hold buttons while you plug the controller in, then to allow the browser to
+          verify, download and install. Keep the cable in until it says it's done.</li>
+        <li>Unplug the controller. Then hold the Stadia button for 4 seconds to turn it on.</li>
+        <li><b>Pair it with the bridge:</b> with "Accept new pads" on above, hold <b>Y + Stadia</b> for 2 seconds until the
+          light flashes orange. It pairs within a few seconds and the light turns steady.</li>
+      </ol>
+      <p class="aside">In Bluetooth mode the USB-C port still charges the controller and still works as a wired
+        controller.</p>
+    </article>
+
+    <article class="card guide" id="steam">
+      <h2>Steam: one controller joins two players</h2>
+      <p>Some games, most of them made in Unity (Bopl Battle, for example), see every bridge controller twice when
+        Steam starts them: once directly, and once as the virtual copy that <b>Steam Input</b> makes. One button press
+        then joins two players, and two controllers fill all four slots, so the other two seem dead. This is a known
+        Unity bug (<a href="https://issuetracker.unity3d.com/issues/multiple-devices-are-detected-when-using-a-singular-xbox-360-wireless-controller-with-steam-input-enabled"
+        rel="noopener" target="_blank">ISXB-1615</a>), and Microsoft's own Xbox 360 wireless receiver hits it too.</p>
+      <p><b>Fix for one game:</b> in your Steam Library, right-click the game → <b>Properties</b> → <b>Controller</b> →
+        set the override to <b>Disable Steam Input</b>. Restart the game.</p>
+      <p><b>Fix for every game:</b> Steam → <b>Settings</b> → <b>Controller</b> → turn off <b>Enable Steam Input for Xbox
+        controllers</b>.</p>
+      <p class="aside">Games that read controllers through XInput directly don't need this, and neither do browser games.
+        The bridge's controllers are Xbox 360 controllers to Windows, so games need no Steam remapping anyway.</p>
+    </article>
+  </section>
 </main>
 
 <script>

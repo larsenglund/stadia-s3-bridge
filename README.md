@@ -1,6 +1,7 @@
 # Stadia S3 Bridge
 
-**Use up to four Google Stadia controllers wirelessly on a Windows PC, through a thumb-sized USB dongle.**
+An ESP32-S3 dongle that connects up to four Google Stadia controllers to a Windows PC over Bluetooth and
+shows them to Windows as Xbox 360 controllers.
 
 <p align="center">
   <img src="docs/images/stadia-controller.jpg" alt="A white Google Stadia controller" height="230">
@@ -8,14 +9,23 @@
   <img src="https://files.seeedstudio.com/wiki/SeeedStudio-XIAO-ESP32S3/img/xiaoesp32s3.jpg" alt="Seeed Studio XIAO ESP32S3 board" height="230">
 </p>
 
-A Seeed Studio XIAO ESP32S3 plugged into the PC talks to the controllers over Bluetooth LE. Windows sees them
-as ordinary **Xbox 360 controllers**, so they work in Steam and other games with rumble and battery level.
-The PC's own Bluetooth isn't used, and no drivers need installing.
+## Why
 
-### ▶ [Open the control page](https://larsenglund.github.io/stadia-s3-bridge/)
+I wanted to use four Stadia controllers for local multiplayer games in Steam, without cables. Once they are
+switched to Bluetooth mode they can pair with a PC, but Windows' own Bluetooth support for them isn't great.
+They show up as generic gamepads rather than Xbox controllers, so a lot of games don't see them unless Steam
+Input translates. Rumble doesn't work, because the controller doesn't declare it over Bluetooth and Windows
+drops it. There are also plenty of reports of controllers dropping out once three or four share one PC
+Bluetooth adapter. On top of that, the PC I started with had no Bluetooth at all, and running the controllers
+on USB cables was flaky.
 
-Open it in Edge or Chrome. It installs and updates the firmware, shows each controller, and pairs or forgets
-them. Nothing to install.
+So this project moves the Bluetooth part out of Windows. A Seeed Studio XIAO ESP32S3 plugged into the PC
+pairs with the controllers, keeps the pairings, and reconnects a controller when you press its Stadia button.
+To Windows it looks like an Xbox 360 wireless receiver with up to four controllers, using Windows' own driver.
+Games and Steam see ordinary Xbox controllers, with rumble and battery level, and nothing needs installing.
+
+The [control page](https://larsenglund.github.io/stadia-s3-bridge/) runs in Edge or Chrome. It installs and
+updates the firmware, shows each controller's status, and pairs or forgets controllers:
 
 <p align="center">
   <a href="https://larsenglund.github.io/stadia-s3-bridge/"><img src="docs/images/control-page.png" alt="The control page: four paired controllers, bridge status, and the Bluetooth mode and Steam Input guides" width="760"></a>

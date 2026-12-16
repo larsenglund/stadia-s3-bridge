@@ -23,7 +23,8 @@ it on a short USB cable or extension rather than as a stick in a port at the bac
 
 | File | What |
 |---|---|
-| `out/stadia-s3-bridge-case.3mf` | Both parts laid out for printing. Open it in Bambu Studio. |
+| `out/stadia-s3-bridge-case-P1S.3mf` | Bambu Studio project, ready to slice: P1S 0.4 mm, Textured PEI plate, Bambu PLA Basic, 0.20 mm Standard with 3 walls, no supports. Slices to about 17 min and 6.7 g. |
+| `out/stadia-s3-bridge-case.3mf` | Both parts as plain geometry with no print settings, written by `enclosure.py`. |
 | `out/base.stl`, `out/lid.stl` | The same parts as STL, in print orientation. |
 | `out/base.step`, `out/lid.step` | CAD, in assembled position. |
 | `enclosure.py` | The parametric build123d model. Every size and clearance is in `Params` at the top. |
@@ -41,7 +42,7 @@ uv venv .venv --python 3.12; uv pip install --python .venv\Scripts\python.exe -r
 
 - PLA or PETG, 0.4 mm nozzle, 0.2 mm layers, 3 walls, 15 % infill, no supports. Don't use carbon-fibre or
   metal-filled filament: it detunes the antenna.
-- The 3MF already has both parts in the right orientation: the base on its floor, and the lid upside down with
+- Open `out/stadia-s3-bridge-case-P1S.3mf` for these settings. Both 3MFs already have the parts in the right orientation: the base on its floor, and the lid upside down with
   its top face on the plate.
 - Clearances are set for a P1S: 0.25 mm between the board and the walls, 0.15 mm between the lid lip and the
   walls, and 0.3 mm of snap interference. If the lid is too tight or too loose on another printer, change

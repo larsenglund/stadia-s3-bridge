@@ -110,6 +110,14 @@ The controllers are Xbox 360 controllers to Windows, so games don't need Steam's
 - Windows numbers controllers in the order they connect, as with a real Xbox receiver. The bridge's fixed
   player numbers only decide the order when several controllers come on together.
 
+## Enclosure
+
+[`hardware/enclosure/`](hardware/enclosure/) has a two-part snap-together case for the board and its antenna. It
+prints without supports, and the BOOT button, LED and USB-C stay reachable. Its README covers print settings and
+how the antenna goes in.
+
+![Printable case, exploded and assembled](hardware/enclosure/render.png)
+
 ## Troubleshooting
 
 - **"No compatible devices found" when installing:** try another cable, since many USB-C cables only charge.

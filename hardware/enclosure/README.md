@@ -13,7 +13,10 @@ that comes with it. The base and lid snap together, and neither part needs suppo
   install or the 5 s "forget all pads" hold.
 - **LED:** the user LED shines through a 1.6 mm hole in the BOOT tab. It is on while a controller is
   connected.
-- **RESET (R):** a 1.3 mm hole with a guide tube. Press it with a paper clip.
+- **RESET (R):** a 2.0 mm hole with a funnel on top and a guide tube down to the button. Press it with a
+  straightened paper clip. The first print's 1.3 mm hole was too small for a clip.
+- **No labels:** B is the long tab and R is the round hole. Debossed letters were too faint to read on the
+  first print, so they were removed.
 - **No metal.** The case is plastic, and the antenna sits next to the board, not over it.
 
 The case is about three times the board's length because the antenna is 37.4 mm long. It is light, but use
@@ -23,7 +26,7 @@ it on a short USB cable or extension rather than as a stick in a port at the bac
 
 | File | What |
 |---|---|
-| `out/stadia-s3-bridge-case-P1S.3mf` | Bambu Studio project, ready to slice: P1S 0.4 mm, Textured PEI plate, Bambu PLA Basic, 0.20 mm Standard with 3 walls, no supports. Slices to about 17 min and 6.7 g. |
+| `out/stadia-s3-bridge-case-P1S.3mf` | Bambu Studio project, ready to slice: P1S 0.4 mm, Textured PEI plate, Bambu PLA Basic, 0.20 mm Standard with 3 walls, no supports. Slices to about 17 min and 6.7 g. It still has the first version's lid, with the small RESET hole and the letters, so use `stadia-s3-bridge-case.3mf` until it is updated. |
 | `out/stadia-s3-bridge-case.3mf` | Both parts as plain geometry with no print settings, written by `enclosure.py`. |
 | `out/base.stl`, `out/lid.stl` | The same parts as STL, in print orientation. |
 | `out/base.step`, `out/lid.step` | CAD, in assembled position. |
@@ -76,7 +79,8 @@ The model is built from Seeed's own files, not from photos:
 `render.py` downloads Seeed's 3D model and reports any overlap between the board and either part. It reports
 none. The board's 3D model isn't stored in this repo.
 
-The model hasn't been printed yet. If something doesn't fit, adjust it in `Params` and open an issue.
+One version has been printed: the RESET hole was too small and the letters too faint, and both are fixed. The
+other fits weren't reported on. If something doesn't fit, adjust it in `Params` and open an issue.
 
 ## Existing cases that were checked
 

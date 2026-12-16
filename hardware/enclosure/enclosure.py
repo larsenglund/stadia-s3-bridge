@@ -18,13 +18,12 @@ from pathlib import Path
 from build123d import (
     Align,
     Box,
+    Cone,
     Cylinder,
-    FontStyle,
     Mesher,
     Pos,
     RectangleRounded,
     Rot,
-    Text,
     export_step,
     export_stl,
     extrude,
@@ -72,10 +71,10 @@ class Params:
     pin_d: float = 2.0
     pin_gap: float = 0.25  # pin tip above B button
     led_hole_d: float = 1.6
-    r_hole_d: float = 1.3  # paper clip for RESET
-    r_tube_od: float = 2.4
+    r_hole_d: float = 2.0  # paper clip for RESET; 1.3 printed too small
+    r_sink_d: float = 3.4  # funnel at the top of the RESET hole
+    r_tube_od: float = 3.6  # trimmed where it would touch the USB-C or front wall
     r_tube_gap: float = 0.6
-    label_depth: float = 0.4
 
     # derived
     @property
@@ -204,20 +203,24 @@ def make_lid(p: Params):
         p.led_hole_d / 2, 10, align=(Align.CENTER, Align.CENTER, Align.MIN)
     )
 
-    # RESET: paper-clip hole with a guide tube down to the button
+    # RESET: paper-clip hole with a funnel on top and a guide tube down to the
+    # button. The tube is trimmed on the USB-C side and at the front wall.
     rx, ry = -p.btn_x, p.btn_y
     tube_bot = z_btn + p.r_tube_gap
-    lid += Pos(rx, ry, tube_bot) * Cylinder(
+    tube = Pos(rx, ry, tube_bot) * Cylinder(
         p.r_tube_od / 2, zc - tube_bot + 0.1, align=(Align.CENTER, Align.CENTER, Align.MIN)
     )
+    tube -= box(-p.usb_w / 2 - 0.25, 0, ry - 5, ry + 5, tube_bot - 1, zc)
+    tube -= box(rx - 5, rx + 5, p.y_front_in - 0.15, p.y_front_in + 5, tube_bot - 1, zc)
+    lid += tube
     lid -= Pos(rx, ry, tube_bot - 1) * Cylinder(
         p.r_hole_d / 2, 20, align=(Align.CENTER, Align.CENTER, Align.MIN)
     )
-
-    # labels, debossed in the top face
-    for txt, x, y in (("B", bx, by0 - 2.6), ("R", rx, ry - 3.6)):
-        t = extrude(Text(txt, font_size=3.2, font_style=FontStyle.BOLD), amount=p.label_depth + 0.1)
-        lid -= Pos(x, y, zt - p.label_depth) * Rot(0, 0, 90) * t  # reads with USB to the right
+    sink_h = (p.r_sink_d - p.r_hole_d) / 2  # 45 degrees, prints upside down
+    lid -= Pos(rx, ry, zt - sink_h) * Cone(
+        p.r_hole_d / 2, p.r_sink_d / 2 + 0.01, sink_h + 0.01,
+        align=(Align.CENTER, Align.CENTER, Align.MIN),
+    )
     return lid
 
 

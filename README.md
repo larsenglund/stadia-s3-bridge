@@ -1,5 +1,10 @@
 # Stadia S3 Bridge
 
+[![Featured on Hackaday](https://img.shields.io/badge/Featured%20on-Hackaday-1a1a1a?logo=hackaday&logoColor=white)](https://hackaday.com/2026/12/17/a-bluetooth-bridge-for-google-stadia-controllers/)
+
+The project was featured on Hackaday on 17 December 2026:
+[A Bluetooth Bridge For Google Stadia Controllers](https://hackaday.com/2026/12/17/a-bluetooth-bridge-for-google-stadia-controllers/).
+
 An ESP32-S3 dongle that connects up to four Google Stadia controllers to a Windows PC over Bluetooth and
 shows them to Windows as Xbox 360 controllers.
 
